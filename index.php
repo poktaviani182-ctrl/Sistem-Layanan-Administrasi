@@ -1,36 +1,133 @@
 <?php
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+
 require_once 'config/koneksi.php';
 
-// 1. Ambil daftar jenis surat aktif untuk modal "Lihat syarat"
-$q_jenis = mysqli_query($conn, "SELECT * FROM jenis_surat WHERE is_active = 1 ORDER BY id_jenis_surat ASC");
+if (!function_exists('tgl_indo')) {
+    function tgl_indo(?string $tanggal): string
+    {
+        if (empty($tanggal)) {
+            return '-';
+        }
+        $ts = strtotime($tanggal);
+        if ($ts === false) {
+            return (string) $tanggal;
+        }
+        $bulan = [
+            1 => 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+            'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
+        ];
+        $bln = (int) date('n', $ts);
+        return date('d', $ts) . ' ' . ($bulan[$bln] ?? date('M', $ts)) . ' ' . date('Y', $ts);
+    }
+}
+
+if (!function_exists('waktu_indo')) {
+    function waktu_indo(?string $tanggalWaktu): string
+    {
+        if (empty($tanggalWaktu)) {
+            return '-';
+        }
+        $ts = strtotime($tanggalWaktu);
+        if ($ts === false) {
+            return (string) $tanggalWaktu;
+        }
+        return tgl_indo($tanggalWaktu) . ' ' . date('H:i', $ts) . ' WIB';
+    }
+}
+
+function table_exists_index(mysqli $conn, string $tableName): bool
+{
+    $stmt = $conn->prepare("SHOW TABLES LIKE ?");
+    if (!$stmt) {
+        return false;
+    }
+    $stmt->bind_param("s", $tableName);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    $exists = $res instanceof mysqli_result && $res->num_rows > 0;
+    $stmt->close();
+    return $exists;
+}
+
+// Tentukan tujuan dashboard sesuai role jika sudah login
+$dashboardUrl = 'login.php';
+$isLoggedIn = isset($_SESSION['id_user']);
+if ($isLoggedIn && isset($_SESSION['id_role'])) {
+    $roleId = (int) $_SESSION['id_role'];
+    if ($roleId === 1) {
+        $dashboardUrl = 'mahasiswa/dashboard.php';
+    } elseif ($roleId === 2) {
+        $dashboardUrl = 'admin/antrian_verifikasi.php';
+    } elseif ($roleId === 3) {
+        $dashboardUrl = 'kaprodi/persetujuan.php';
+    }
+}
+
+// 1. Ambil daftar jenis surat aktif untuk modal "Lihat syarat" dan hitung per kategori
 $daftar_jenis = [];
-if ($q_jenis) {
-    while ($r = mysqli_fetch_assoc($q_jenis)) {
-        $daftar_jenis[] = $r;
+$jumlahPerKategori = [];
+$stmtJenis = $conn->prepare("
+    SELECT js.*, k.nama_kategori
+    FROM jenis_surat js
+    LEFT JOIN kategori k ON js.id_kategori = k.id_kategori
+    WHERE js.is_active = 1
+    ORDER BY js.id_jenis_surat ASC
+");
+if ($stmtJenis) {
+    $stmtJenis->execute();
+    $resJenis = $stmtJenis->get_result();
+    if ($resJenis) {
+        while ($r = $resJenis->fetch_assoc()) {
+            $daftar_jenis[] = $r;
+            $katKey = (string) ($r['id_kategori'] ?? 0);
+            $jumlahPerKategori[$katKey] = ($jumlahPerKategori[$katKey] ?? 0) + 1;
+        }
     }
+    $stmtJenis->close();
 }
 
-// 2. Ambil Pengumuman terbaru (jika tabel pengumuman tersedia)
+$kategoriCards = [
+    ['id' => 1, 'judul' => 'Surat Keterangan', 'icon' => 'bi-person-vcard', 'fallback' => 3],
+    ['id' => 2, 'judul' => 'Pengantar dan Izin', 'icon' => 'bi-briefcase', 'fallback' => 3],
+    ['id' => 3, 'judul' => 'Surat Akademik', 'icon' => 'bi-journal-bookmark', 'fallback' => 2],
+    ['id' => 4, 'judul' => 'Rekomendasi dan Tugas', 'icon' => 'bi-patch-check', 'fallback' => 2],
+    ['id' => 5, 'judul' => 'Kerja Sama', 'icon' => 'bi-building-check', 'fallback' => 1],
+];
+
+// 2. Ambil Pengumuman terbaru dari tabel pengumuman_administrasi
 $pengumuman_list = [];
-$cek_tbl_p = mysqli_query($conn, "SHOW TABLES LIKE 'pengumuman'");
-if ($cek_tbl_p && mysqli_num_rows($cek_tbl_p) > 0) {
-    $q_peng = mysqli_query($conn, "SELECT * FROM pengumuman WHERE is_published = 1 ORDER BY created_at DESC LIMIT 3");
-    if ($q_peng) {
-        while ($p = mysqli_fetch_assoc($q_peng)) {
-            $pengumuman_list[] = $p;
+if (table_exists_index($conn, 'pengumuman_administrasi')) {
+    $stmtPeng = $conn->prepare(
+        "SELECT * FROM pengumuman_administrasi WHERE is_published = 1 ORDER BY tanggal_tayang DESC LIMIT 3"
+    );
+    if ($stmtPeng) {
+        $stmtPeng->execute();
+        $resPeng = $stmtPeng->get_result();
+        if ($resPeng) {
+            while ($p = $resPeng->fetch_assoc()) {
+                $pengumuman_list[] = $p;
+            }
         }
+        $stmtPeng->close();
     }
 }
 
-// 3. Ambil FAQ (jika tabel faq tersedia)
+// 3. Ambil FAQ dari tabel faq_layanan
 $faq_list = [];
-$cek_tbl_f = mysqli_query($conn, "SHOW TABLES LIKE 'faq'");
-if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
-    $q_faq = mysqli_query($conn, "SELECT * FROM faq ORDER BY urutan ASC, id_faq ASC LIMIT 5");
-    if ($q_faq) {
-        while ($f = mysqli_fetch_assoc($q_faq)) {
-            $faq_list[] = $f;
+if (table_exists_index($conn, 'faq_layanan')) {
+    $stmtFaq = $conn->prepare("SELECT * FROM faq_layanan ORDER BY urutan ASC, id_faq ASC LIMIT 5");
+    if ($stmtFaq) {
+        $stmtFaq->execute();
+        $resFaq = $stmtFaq->get_result();
+        if ($resFaq) {
+            while ($f = $resFaq->fetch_assoc()) {
+                $faq_list[] = $f;
+            }
         }
+        $stmtFaq->close();
     }
 }
 ?>
@@ -57,7 +154,6 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
             background-color: #FFFFFF;
             margin: 0;
         }
-        /* Navbar */
         .navbar-custom {
             background: #FFFFFF;
             border-bottom: 1px solid #F1F5F9;
@@ -120,8 +216,6 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
             transition: background 0.2s;
         }
         .btn-orange:hover { background-color: #e08b1e; color: #1E293B; }
-
-        /* Hero Section (Rata Kiri & Diperbesar Proporsional) */
         .hero-section {
             padding: 80px 0 88px;
             background: #FFFFFF;
@@ -166,8 +260,6 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
             .hero-title { font-size: 34px; }
             .hero-subtitle { font-size: 15.5px; }
         }
-
-        /* Section Jenis Layanan & Info */
         .soft-section {
             background-color: var(--bg-soft);
             padding: 60px 0 68px;
@@ -215,7 +307,6 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
 </head>
 <body>
 
-<!-- NAVBAR -->
 <header class="navbar-custom sticky-top">
     <div class="container d-flex justify-content-between align-items-center">
         <a href="index.php" class="brand-logo">
@@ -231,8 +322,8 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
         </nav>
 
         <div>
-            <?php if (isset($_SESSION['id_user'])): ?>
-                <a href="login.php" class="btn-teal">Buka Dashboard</a>
+            <?php if ($isLoggedIn): ?>
+                <a href="<?= htmlspecialchars($dashboardUrl) ?>" class="btn-teal">Buka Dashboard</a>
             <?php else: ?>
                 <a href="login.php" class="btn-teal">Masuk</a>
             <?php endif; ?>
@@ -240,7 +331,6 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
     </div>
 </header>
 
-<!-- HERO SECTION -->
 <section class="hero-section">
     <div class="container">
         <div class="row">
@@ -254,7 +344,7 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
                     Layanan pengajuan, verifikasi berkas, hingga penerbitan surat resmi Program Studi secara daring dan terpantau.
                 </p>
                 <div class="d-flex flex-wrap gap-3">
-                    <a href="login.php" class="btn-orange">
+                    <a href="<?= htmlspecialchars($dashboardUrl) ?>" class="btn-orange">
                         Ajukan surat <i class="bi bi-arrow-right"></i>
                     </a>
                     <button type="button" class="btn btn-outline-secondary btn-outline-hero" data-bs-toggle="modal" data-bs-target="#modalSyarat">
@@ -266,7 +356,6 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
     </div>
 </section>
 
-<!-- JENIS LAYANAN, PENGUMUMAN & JAM LAYANAN -->
 <section class="soft-section" id="layanan">
     <div class="container">
         <div class="mb-4">
@@ -274,60 +363,36 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
             <p class="text-muted small mb-0">Pilih kategori surat untuk melihat daftar dokumen persyaratan dan estimasi waktu terbit.</p>
         </div>
 
-        <!-- 5 Kartu Kategori Layanan -->
         <div class="row row-cols-1 row-cols-sm-2 row-cols-lg-5 g-3 mb-5">
+            <?php foreach ($kategoriCards as $card):
+                $katId = (string) $card['id'];
+                $jumlahSurat = isset($jumlahPerKategori[$katId]) ? (int) $jumlahPerKategori[$katId] : (int) $card['fallback'];
+            ?>
             <div class="col">
                 <div class="service-card" data-bs-toggle="modal" data-bs-target="#modalSyarat">
-                    <div class="service-icon"><i class="bi bi-person-vcard"></i></div>
-                    <div class="fw-bold small mb-1">Surat Keterangan</div>
-                    <div class="text-muted" style="font-size:12px;">3 jenis surat</div>
+                    <div class="service-icon"><i class="bi <?= htmlspecialchars($card['icon']) ?>"></i></div>
+                    <div class="fw-bold small mb-1"><?= htmlspecialchars($card['judul']) ?></div>
+                    <div class="text-muted" style="font-size:12px;"><?= $jumlahSurat ?> jenis surat</div>
                 </div>
             </div>
-            <div class="col">
-                <div class="service-card" data-bs-toggle="modal" data-bs-target="#modalSyarat">
-                    <div class="service-icon"><i class="bi bi-briefcase"></i></div>
-                    <div class="fw-bold small mb-1">Pengantar dan Izin</div>
-                    <div class="text-muted" style="font-size:12px;">3 jenis surat</div>
-                </div>
-            </div>
-            <div class="col">
-                <div class="service-card" data-bs-toggle="modal" data-bs-target="#modalSyarat">
-                    <div class="service-icon"><i class="bi bi-journal-bookmark"></i></div>
-                    <div class="fw-bold small mb-1">Surat Akademik</div>
-                    <div class="text-muted" style="font-size:12px;">2 jenis surat</div>
-                </div>
-            </div>
-            <div class="col">
-                <div class="service-card" data-bs-toggle="modal" data-bs-target="#modalSyarat">
-                    <div class="service-icon"><i class="bi bi-patch-check"></i></div>
-                    <div class="fw-bold small mb-1">Rekomendasi dan Tugas</div>
-                    <div class="text-muted" style="font-size:12px;">2 jenis surat</div>
-                </div>
-            </div>
-            <div class="col">
-                <div class="service-card" data-bs-toggle="modal" data-bs-target="#modalSyarat">
-                    <div class="service-icon"><i class="bi bi-building-check"></i></div>
-                    <div class="fw-bold small mb-1">Kerja Sama</div>
-                    <div class="text-muted" style="font-size:12px;">1 jenis surat</div>
-                </div>
-            </div>
+            <?php endforeach; ?>
         </div>
 
-        <!-- Pengumuman & Jam Layanan -->
         <div class="row g-4" id="pengumuman">
             <div class="col-lg-7">
                 <div class="info-box">
                     <div class="d-flex justify-content-between align-items-center mb-3">
                         <h5 class="fw-bold mb-0"><i class="bi bi-megaphone me-2" style="color:#147D7B;"></i>Pengumuman</h5>
-                        <a href="login.php" class="small fw-semibold text-decoration-none" style="color:#147D7B;">Lihat semua</a>
+                        <a href="<?= htmlspecialchars($dashboardUrl) ?>" class="small fw-semibold text-decoration-none" style="color:#147D7B;">Lihat semua</a>
                     </div>
 
                     <?php if (!empty($pengumuman_list)): ?>
                         <?php foreach ($pengumuman_list as $idx => $pg): ?>
-                            <div class="<?= $idx < count($pengumuman_list)-1 ? 'border-bottom pb-3 mb-3' : '' ?>">
+                            <?php $tglTayang = $pg['tanggal_tayang'] ?? ''; ?>
+                            <div class="<?= $idx < count($pengumuman_list) - 1 ? 'border-bottom pb-3 mb-3' : '' ?>">
                                 <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
                                     <div class="fw-bold small"><?= htmlspecialchars($pg['judul']) ?></div>
-                                    <span class="text-muted text-nowrap" style="font-size:11.5px;"><?= function_exists('tgl_indo') ? tgl_indo($pg['created_at']) : date('d M Y', strtotime($pg['created_at'])) ?></span>
+                                    <span class="text-muted text-nowrap" style="font-size:11.5px;"><?= htmlspecialchars(tgl_indo($tglTayang)) ?></span>
                                 </div>
                                 <div class="text-muted small"><?= htmlspecialchars($pg['isi_pengumuman']) ?></div>
                             </div>
@@ -375,7 +440,6 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
             </div>
         </div>
 
-        <!-- FAQ Section -->
         <?php if (!empty($faq_list)): ?>
         <div class="info-box mt-4" id="faq">
             <h5 class="fw-bold mb-3"><i class="bi bi-question-circle me-2" style="color:#147D7B;"></i>Pertanyaan yang sering diajukan (FAQ)</h5>
@@ -400,7 +464,6 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
     </div>
 </section>
 
-<!-- FOOTER -->
 <footer class="footer-bar">
     <div class="container d-flex flex-wrap justify-content-between align-items-center gap-2">
         <div>&copy; 2026 Layanan Surat Prodi &bull; Program Studi Pendidikan Ilmu Komputer</div>
@@ -412,7 +475,6 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
     </div>
 </footer>
 
-<!-- MODAL DAFTAR JENIS SURAT & PERSYARATAN -->
 <div class="modal fade" id="modalSyarat" tabindex="-1">
     <div class="modal-dialog modal-lg">
         <div class="modal-content">
@@ -436,8 +498,8 @@ if ($cek_tbl_f && mysqli_num_rows($cek_tbl_f) > 0) {
                             <tr>
                                 <td class="fw-semibold text-muted"><?= htmlspecialchars($dj['kode_surat']) ?></td>
                                 <td class="fw-semibold"><?= htmlspecialchars($dj['nama_surat']) ?></td>
-                                <td><?= (int)$dj['estimasi_hari'] ?> hari kerja</td>
-                                <td><a href="login.php" class="btn btn-teal btn-sm py-1 px-3">Ajukan</a></td>
+                                <td><?= (int) $dj['estimasi_hari'] ?> hari kerja</td>
+                                <td><a href="<?= htmlspecialchars($dashboardUrl) ?>" class="btn btn-teal btn-sm py-1 px-3">Ajukan</a></td>
                             </tr>
                             <?php endforeach; ?>
                         </tbody>

@@ -1,14 +1,10 @@
 <?php
-// Proses Logout langsung kembali ke index.php
-if (isset($_GET['aksi']) && $_GET['aksi'] === 'logout') {
-    $_SESSION = [];
-    session_unset();
-    session_destroy();
-    header("Location: ../index.php");
-    exit;
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
 }
 
-$current_page = basename($_SERVER['PHP_SELF']);
+$current_page  = basename((string) ($_SERVER['PHP_SELF'] ?? ''));
+$antrian_count = (int) ($antrian_count ?? 0);
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -81,6 +77,14 @@ $current_page = basename($_SERVER['PHP_SELF']);
             white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 165px;
         }
         .user-mini-role { font-size: 11px; color: #94A3B8; }
+        .btn-logout-icon {
+            background: transparent;
+            border: none;
+            color: rgba(255, 255, 255, 0.65);
+            padding: 4px 6px;
+            cursor: pointer;
+        }
+        .btn-logout-icon:hover { color: #fff; }
         .main-content { margin-left: 245px; flex: 1; padding: 28px 32px; }
         .card-clean {
             background: #fff; border: 1px solid #E2E8F0;
@@ -127,7 +131,7 @@ $current_page = basename($_SERVER['PHP_SELF']);
 
             <ul class="nav-menu">
                 <li>
-                    <a href="antrian_verifikasi.php" class="<?= $current_page == 'antrian_verifikasi.php' ? 'active' : '' ?>">
+                    <a href="antrian_verifikasi.php" class="<?= $current_page === 'antrian_verifikasi.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-card-checklist"></i> Antrian verifikasi</span>
                         <?php if ($antrian_count > 0): ?>
                             <span class="badge-count"><?= $antrian_count ?></span>
@@ -135,27 +139,27 @@ $current_page = basename($_SERVER['PHP_SELF']);
                     </a>
                 </li>
                 <li>
-                    <a href="penerbitan_surat.php" class="<?= $current_page == 'penerbitan_surat.php' ? 'active' : '' ?>">
+                    <a href="penerbitan_surat.php" class="<?= $current_page === 'penerbitan_surat.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-file-earmark-check"></i> Penerbitan surat</span>
                     </a>
                 </li>
                 <li>
-                    <a href="pencatatan_sinergi.php" class="<?= $current_page == 'pencatatan_sinergi.php' ? 'active' : '' ?>">
+                    <a href="pencatatan_sinergi.php" class="<?= $current_page === 'pencatatan_sinergi.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-arrow-left-right"></i> Pencatatan Sinergi</span>
                     </a>
                 </li>
                 <li>
-                    <a href="data_master.php" class="<?= $current_page == 'data_master.php' ? 'active' : '' ?>">
+                    <a href="data_master.php" class="<?= $current_page === 'data_master.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-database"></i> Data master</span>
                     </a>
                 </li>
                 <li>
-                    <a href="pengumuman_faq.php" class="<?= $current_page == 'pengumuman_faq.php' ? 'active' : '' ?>">
+                    <a href="pengumuman_faq.php" class="<?= $current_page === 'pengumuman_faq.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-megaphone"></i> Pengumuman dan FAQ</span>
                     </a>
                 </li>
                 <li>
-                    <a href="laporan.php" class="<?= $current_page == 'laporan.php' ? 'active' : '' ?>">
+                    <a href="laporan.php" class="<?= $current_page === 'laporan.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-bar-chart-line"></i> Laporan</span>
                     </a>
                 </li>
@@ -164,12 +168,14 @@ $current_page = basename($_SERVER['PHP_SELF']);
 
         <div class="sidebar-footer">
             <div>
-                <div class="user-mini-name"><?= htmlspecialchars($staf['nama_staf'] ?? 'Admin Prodi') ?></div>
-                <div class="user-mini-role"><?= htmlspecialchars($staf['jabatan'] ?? 'Admin Prodi') ?></div>
+                <div class="user-mini-name"><?= htmlspecialchars((string) ($staf['nama_staf'] ?? 'Admin Prodi')) ?></div>
+                <div class="user-mini-role"><?= htmlspecialchars((string) ($staf['jabatan'] ?? 'Admin Prodi')) ?></div>
             </div>
-            <a href="?aksi=logout" class="text-white-50 text-decoration-none" title="Keluar">
-                <i class="bi bi-box-arrow-right fs-5"></i>
-            </a>
+            <form method="POST" action="../logout.php" class="m-0">
+                <button type="submit" class="btn-logout-icon" title="Keluar" aria-label="Keluar">
+                    <i class="bi bi-box-arrow-right fs-5"></i>
+                </button>
+            </form>
         </div>
     </aside>
 

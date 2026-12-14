@@ -1,8 +1,13 @@
 <?php
-session_start();
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 
-// Hapus semua data session
+// Hapus semua variabel session
 $_SESSION = [];
+session_unset();
+
+// Hapus cookie session jika menggunakan cookie
 if (ini_get("session.use_cookies")) {
     $params = session_get_cookie_params();
     setcookie(
@@ -15,6 +20,8 @@ if (ini_get("session.use_cookies")) {
         $params["httponly"]
     );
 }
+
+// Hancurkan session aktif
 session_destroy();
 
 // Arahkan kembali ke halaman login

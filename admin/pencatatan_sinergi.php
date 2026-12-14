@@ -1,15 +1,43 @@
 <?php
 require_once '../includes/auth_admin.php';
 
-$q_sinergi = mysqli_query($conn, "
+$idProdiStaf = isset($idProdiStaf) && (int) $idProdiStaf > 0 ? (int) $idProdiStaf : null;
+$errorMsg = '';
+
+$sinergiRows = [];
+$sqlSinergi = "
     SELECT sn.*, ps.kode_antrian, m.nama_lengkap, m.nim, js.nama_surat, sa.nama_staf
     FROM pencatatan_sinergi sn
     JOIN pengajuan_surat ps ON sn.id_pengajuan = ps.id_pengajuan
     JOIN mahasiswa m ON ps.nim = m.nim
     JOIN jenis_surat js ON ps.id_jenis_surat = js.id_jenis_surat
-    LEFT JOIN staf_admin sa ON sn.nip_staf = sa.nip
-    ORDER BY sn.waktu_unggah DESC
-");
+    LEFT JOIN staf_administrasi sa ON sn.nip_staf = sa.nip_staf
+";
+if ($idProdiStaf !== null) {
+    $sqlSinergi .= " WHERE m.id_prodi = ?";
+}
+$sqlSinergi .= " ORDER BY COALESCE(sn.waktu_unggah_sinergi, sn.waktu_unggah) DESC, sn.id_pencatatan DESC";
+
+$stmtSinergi = $conn->prepare($sqlSinergi);
+if ($stmtSinergi) {
+    if ($idProdiStaf !== null) {
+        $stmtSinergi->bind_param("i", $idProdiStaf);
+    }
+    if ($stmtSinergi->execute()) {
+        $resSinergi = $stmtSinergi->get_result();
+        if ($resSinergi) {
+            while ($r = $resSinergi->fetch_assoc()) {
+                $sinergiRows[] = $r;
+            }
+        }
+    } else {
+        error_log("Gagal query pencatatan_sinergi: " . $stmtSinergi->error);
+        $errorMsg = "Gagal memuat data pencatatan Sinergi.";
+    }
+    $stmtSinergi->close();
+} else {
+    $errorMsg = "Gagal menyiapkan query pencatatan Sinergi.";
+}
 
 require_once '../includes/sidebar_admin.php';
 ?>
@@ -21,6 +49,10 @@ require_once '../includes/sidebar_admin.php';
     </div>
     <a href="penerbitan_surat.php" class="btn btn-teal">+ Catat Agenda Baru</a>
 </div>
+
+<?php if ($errorMsg !== ''): ?>
+    <div class="alert alert-danger py-2 small"><?= htmlspecialchars($errorMsg) ?></div>
+<?php endif; ?>
 
 <div class="card-clean p-4">
     <div class="table-responsive">
@@ -37,9 +69,9 @@ require_once '../includes/sidebar_admin.php';
                 </tr>
             </thead>
             <tbody class="small">
-                <?php if (mysqli_num_rows($q_sinergi) === 0): ?>
+                <?php if (empty($sinergiRows)): ?>
                     <tr><td colspan="7" class="text-center py-4 text-muted">Belum ada data pencatatan Sinergi.</td></tr>
-                <?php else: while ($r = mysqli_fetch_assoc($q_sinergi)): ?>
+                <?php else: foreach ($sinergiRows as $r): ?>
                 <tr>
                     <td class="fw-bold"><?= htmlspecialchars($r['nomor_agenda_sinergi']) ?></td>
                     <td><?= htmlspecialchars($r['nomor_surat_resmi']) ?></td>
@@ -47,12 +79,14 @@ require_once '../includes/sidebar_admin.php';
                     <td><?= htmlspecialchars($r['nama_lengkap']) ?> (<?= htmlspecialchars($r['nim']) ?>)</td>
                     <td><?= htmlspecialchars($r['nama_surat']) ?></td>
                     <td><span class="badge bg-info-subtle text-info"><?= htmlspecialchars($r['status_sinergi']) ?></span></td>
-                    <td><a href="penerbitan_surat.php?id=<?= $r['id_pengajuan'] ?>" class="text-decoration-none fw-semibold" style="color:#147D7B;">Kelola</a></td>
+                    <td><a href="penerbitan_surat.php?id=<?= (int) $r['id_pengajuan'] ?>" class="text-decoration-none fw-semibold" style="color:#147D7B;">Kelola</a></td>
                 </tr>
-                <?php endwhile; endif; ?>
+                <?php endforeach; endif; ?>
             </tbody>
         </table>
     </div>
 </div>
 
-</div></body></html>
+</main></div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+</body></html>

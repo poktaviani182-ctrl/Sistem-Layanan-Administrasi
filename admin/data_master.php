@@ -2,108 +2,152 @@
 require_once '../includes/auth_admin.php';
 
 $tab = $_GET['tab'] ?? 'jenis_surat';
-
-// Helper cek keberadaan tabel & daftar kolomnya
-function table_exists($conn, $table) {
-    $res = mysqli_query($conn, "SHOW TABLES LIKE '$table'");
-    return $res && mysqli_num_rows($res) > 0;
+if (!in_array($tab, ['jenis_surat', 'persyaratan', 'disposisi', 'prodi', 'jadwal'], true)) {
+    $tab = 'jenis_surat';
 }
 
-function get_columns($conn, $table) {
-    $cols = [];
-    $qc = mysqli_query($conn, "SHOW COLUMNS FROM `$table`");
-    if ($qc) {
-        while ($c = mysqli_fetch_assoc($qc)) {
-            $cols[] = $c['Field'];
+$errorMsg = '';
+
+function table_exists_master(mysqli $conn, string $table): bool
+{
+    $stmt = $conn->prepare("SHOW TABLES LIKE ?");
+    if (!$stmt) {
+        return false;
+    }
+    $stmt->bind_param("s", $table);
+    $stmt->execute();
+    $res = $stmt->get_result();
+    $exists = $res instanceof mysqli_result && $res->num_rows > 0;
+    $stmt->close();
+    return $exists;
+}
+
+// Toggle aktif/nonaktif jenis surat via POST
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['toggle_jenis'])) {
+    $id_j = (int) ($_POST['id_jenis_surat'] ?? 0);
+    if ($id_j > 0) {
+        $stmt = $conn->prepare(
+            "UPDATE jenis_surat SET is_active = IF(is_active = 1, 0, 1) WHERE id_jenis_surat = ?"
+        );
+        if ($stmt) {
+            $stmt->bind_param("i", $id_j);
+            if (!$stmt->execute()) {
+                error_log("Gagal toggle jenis surat: " . $stmt->error);
+                $errorMsg = "Gagal mengubah status aktif jenis surat.";
+            }
+            $stmt->close();
         }
     }
-    return $cols;
-}
-
-// Toggle aktif/nonaktif jenis surat
-if (isset($_GET['toggle_jenis'])) {
-    $id_j = (int)$_GET['toggle_jenis'];
-    mysqli_query($conn, "UPDATE jenis_surat SET is_active = IF(is_active=1, 0, 1) WHERE id_jenis_surat = $id_j");
-    header("Location: data_master.php?tab=jenis_surat");
-    exit;
+    if ($errorMsg === '') {
+        header("Location: data_master.php?tab=jenis_surat&ok=1");
+        exit;
+    }
+    $tab = 'jenis_surat';
 }
 
 // 1. Tambah Jenis Surat Baru
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tambah_jenis'])) {
-    $kode       = mysqli_real_escape_string($conn, strtoupper(trim($_POST['kode_surat'])));
-    $nama       = mysqli_real_escape_string($conn, trim($_POST['nama_surat']));
-    $est        = (int)$_POST['estimasi_hari'];
-    $prodi_only = isset($_POST['selesai_di_prodi']) ? 1 : 0;
+    $kode        = strtoupper(trim($_POST['kode_surat'] ?? ''));
+    $nama        = trim($_POST['nama_surat'] ?? '');
+    $idKategori  = (int) ($_POST['id_kategori'] ?? 0);
+    $est         = max(1, (int) ($_POST['estimasi_hari'] ?? 3));
+    $prodiOnly   = isset($_POST['selesai_di_prodi']) ? 1 : 0;
+    $formatNomor = trim($_POST['format_nomor'] ?? '');
 
-    $cols   = get_columns($conn, 'jenis_surat');
-    $fields = ['kode_surat', 'nama_surat', 'estimasi_hari', 'selesai_di_prodi', 'is_active'];
-    $values = ["'$kode'", "'$nama'", $est, $prodi_only, 1];
-
-    if (in_array('id_kategori', $cols) && !empty($_POST['id_kategori'])) {
-        $fields[] = 'id_kategori';
-        $values[] = (int)$_POST['id_kategori'];
-    } elseif (in_array('kategori', $cols) && !empty($_POST['kategori'])) {
-        $fields[] = 'kategori';
-        $values[] = "'" . mysqli_real_escape_string($conn, $_POST['kategori']) . "'";
+    if ($formatNomor === '') {
+        $formatNomor = "{nomor}/FT-UNIV/{kode_prodi}/" . $kode . "/{bulan_romawi}/{tahun}";
     }
 
-    mysqli_query($conn, "INSERT INTO jenis_surat (" . implode(',', $fields) . ") VALUES (" . implode(',', $values) . ")");
-    header("Location: data_master.php?tab=jenis_surat&ok=1");
-    exit;
+    if ($kode === '' || $nama === '' || $idKategori <= 0) {
+        $errorMsg = "Kode surat, nama surat, dan kategori wajib diisi.";
+    } else {
+        $stmt = $conn->prepare(
+            "INSERT INTO jenis_surat (id_kategori, kode_surat, nama_surat, selesai_di_prodi, estimasi_hari, is_active, file_template_docx, format_nomor)
+             VALUES (?, ?, ?, ?, ?, 1, NULL, ?)"
+        );
+        if ($stmt) {
+            $stmt->bind_param("issiis", $idKategori, $kode, $nama, $prodiOnly, $est, $formatNomor);
+            if ($stmt->execute()) {
+                $stmt->close();
+                header("Location: data_master.php?tab=jenis_surat&ok=1");
+                exit;
+            }
+            error_log("Gagal insert jenis_surat: " . $stmt->error);
+            $errorMsg = "Gagal menyimpan jenis surat. Periksa kembali kode atau data yang dimasukkan.";
+            $stmt->close();
+        }
+    }
+    $tab = 'jenis_surat';
 }
 
 // 2. Tambah Persyaratan Dokumen Baru
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tambah_syarat'])) {
-    $nama_syarat = mysqli_real_escape_string($conn, trim($_POST['nama_syarat']));
-    $format_file = mysqli_real_escape_string($conn, strtolower(trim($_POST['format_file'])));
-    $max_size    = (int)$_POST['max_size_mb'];
+    $namaSyarat = trim($_POST['nama_syarat'] ?? '');
+    $formatFile = strtolower(trim($_POST['format_file'] ?? 'pdf'));
+    $maxSize    = max(1, min(20, (int) ($_POST['max_size_mb'] ?? 5)));
 
-    $cols   = get_columns($conn, 'persyaratan_dokumen');
-    $fields = ['nama_syarat'];
-    $values = ["'$nama_syarat'"];
-
-    if (in_array('format_file', $cols)) {
-        $fields[] = 'format_file';
-        $values[] = "'$format_file'";
+    if ($namaSyarat === '') {
+        $errorMsg = "Nama syarat dokumen wajib diisi.";
+    } else {
+        $stmt = $conn->prepare(
+            "INSERT INTO persyaratan_dokumen (nama_syarat, format_file, max_size_mb) VALUES (?, ?, ?)"
+        );
+        if ($stmt) {
+            $stmt->bind_param("ssi", $namaSyarat, $formatFile, $maxSize);
+            if ($stmt->execute()) {
+                $stmt->close();
+                header("Location: data_master.php?tab=persyaratan&ok=1");
+                exit;
+            }
+            error_log("Gagal insert persyaratan_dokumen: " . $stmt->error);
+            $errorMsg = "Gagal menyimpan persyaratan dokumen.";
+            $stmt->close();
+        }
     }
-    if (in_array('max_size_mb', $cols)) {
-        $fields[] = 'max_size_mb';
-        $values[] = $max_size;
-    }
-
-    mysqli_query($conn, "INSERT INTO persyaratan_dokumen (" . implode(',', $fields) . ") VALUES (" . implode(',', $values) . ")");
-    header("Location: data_master.php?tab=persyaratan&ok=1");
-    exit;
+    $tab = 'persyaratan';
 }
 
 // 3. Tambah Dosen Baru
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tambah_dosen'])) {
-    $nip_dosen  = mysqli_real_escape_string($conn, trim($_POST['nip']));
-    $nama_dosen = mysqli_real_escape_string($conn, trim($_POST['nama_dosen']));
-    $email      = mysqli_real_escape_string($conn, trim($_POST['email'] ?? ''));
-    $no_hp      = mysqli_real_escape_string($conn, trim($_POST['no_hp'] ?? ''));
-    $id_prodi   = (int)($_POST['id_prodi'] ?? 0);
+    $nipDosen  = trim($_POST['nip_dosen'] ?? '');
+    $nidn      = trim($_POST['nidn'] ?? '');
+    $namaDosen = trim($_POST['nama_dosen'] ?? '');
+    $gelar     = trim($_POST['gelar'] ?? '');
 
-    $cols   = get_columns($conn, 'dosen');
-    $fields = ['nip', 'nama_dosen'];
-    $values = ["'$nip_dosen'", "'$nama_dosen'"];
+    if ($nipDosen === '' || $nidn === '' || $namaDosen === '') {
+        $errorMsg = "NIP dosen, NIDN, dan nama dosen wajib diisi.";
+    } else {
+        $gelarVal = $gelar !== '' ? $gelar : null;
+        $stmt = $conn->prepare(
+            "INSERT INTO dosen (nip_dosen, nidn, nama_dosen, gelar) VALUES (?, ?, ?, ?)"
+        );
+        if ($stmt) {
+            $stmt->bind_param("ssss", $nipDosen, $nidn, $namaDosen, $gelarVal);
+            if ($stmt->execute()) {
+                $stmt->close();
+                header("Location: data_master.php?tab=prodi&ok=1");
+                exit;
+            }
+            error_log("Gagal insert dosen: " . $stmt->error);
+            $errorMsg = "Gagal menyimpan data dosen. Pastikan NIP atau NIDN belum terdaftar.";
+            $stmt->close();
+        }
+    }
+    $tab = 'prodi';
+}
 
-    if (in_array('email', $cols) && $email !== '') {
-        $fields[] = 'email';
-        $values[] = "'$email'";
+// Ambil daftar kategori untuk form modal Jenis Surat
+$daftarKategori = [];
+$stmtKat = $conn->prepare("SELECT id_kategori, nama_kategori FROM kategori ORDER BY id_kategori ASC");
+if ($stmtKat) {
+    $stmtKat->execute();
+    $resKat = $stmtKat->get_result();
+    if ($resKat) {
+        while ($rk = $resKat->fetch_assoc()) {
+            $daftarKategori[] = $rk;
+        }
     }
-    if (in_array('no_hp', $cols) && $no_hp !== '') {
-        $fields[] = 'no_hp';
-        $values[] = "'$no_hp'";
-    }
-    if (in_array('id_prodi', $cols) && $id_prodi > 0) {
-        $fields[] = 'id_prodi';
-        $values[] = $id_prodi;
-    }
-
-    mysqli_query($conn, "INSERT INTO dosen (" . implode(',', $fields) . ") VALUES (" . implode(',', $values) . ")");
-    header("Location: data_master.php?tab=prodi&ok=1");
-    exit;
+    $stmtKat->close();
 }
 
 require_once '../includes/sidebar_admin.php';
@@ -123,25 +167,38 @@ require_once '../includes/sidebar_admin.php';
     <?php endif; ?>
 </div>
 
-<?php if (isset($_GET['ok'])): ?>
-    <div class="alert alert-success py-2 small">Data master baru berhasil ditambahkan ke database.</div>
+<?php if ($errorMsg !== ''): ?>
+    <div class="alert alert-danger py-2 small"><?= htmlspecialchars($errorMsg) ?></div>
+<?php elseif (isset($_GET['ok'])): ?>
+    <div class="alert alert-success py-2 small">Perubahan data master berhasil disimpan ke database.</div>
 <?php endif; ?>
 
 <ul class="nav nav-tabs mb-4 small fw-semibold">
-    <li class="nav-item"><a class="nav-link <?= $tab=='jenis_surat' ? 'active text-dark' : 'text-muted' ?>" href="?tab=jenis_surat">Jenis surat</a></li>
-    <li class="nav-item"><a class="nav-link <?= $tab=='persyaratan' ? 'active text-dark' : 'text-muted' ?>" href="?tab=persyaratan">Persyaratan dokumen</a></li>
-    <li class="nav-item"><a class="nav-link <?= $tab=='disposisi' ? 'active text-dark' : 'text-muted' ?>" href="?tab=disposisi">Alur disposisi</a></li>
-    <li class="nav-item"><a class="nav-link <?= $tab=='prodi' ? 'active text-dark' : 'text-muted' ?>" href="?tab=prodi">Program studi</a></li>
-    <li class="nav-item"><a class="nav-link <?= $tab=='jadwal' ? 'active text-dark' : 'text-muted' ?>" href="?tab=jadwal">Jadwal dan hari libur</a></li>
+    <li class="nav-item"><a class="nav-link <?= $tab === 'jenis_surat' ? 'active text-dark' : 'text-muted' ?>" href="?tab=jenis_surat">Jenis surat</a></li>
+    <li class="nav-item"><a class="nav-link <?= $tab === 'persyaratan' ? 'active text-dark' : 'text-muted' ?>" href="?tab=persyaratan">Persyaratan dokumen</a></li>
+    <li class="nav-item"><a class="nav-link <?= $tab === 'disposisi' ? 'active text-dark' : 'text-muted' ?>" href="?tab=disposisi">Alur disposisi</a></li>
+    <li class="nav-item"><a class="nav-link <?= $tab === 'prodi' ? 'active text-dark' : 'text-muted' ?>" href="?tab=prodi">Program studi</a></li>
+    <li class="nav-item"><a class="nav-link <?= $tab === 'jadwal' ? 'active text-dark' : 'text-muted' ?>" href="?tab=jadwal">Jadwal dan hari libur</a></li>
 </ul>
 
 <div class="card-clean p-4">
     <?php if ($tab === 'jenis_surat'):
-        $has_kat_tbl = table_exists($conn, 'kategori_surat');
-        if ($has_kat_tbl) {
-            $q_js = mysqli_query($conn, "SELECT js.*, ks.nama_kategori FROM jenis_surat js LEFT JOIN kategori_surat ks ON js.id_kategori = ks.id_kategori ORDER BY js.id_jenis_surat ASC");
-        } else {
-            $q_js = mysqli_query($conn, "SELECT * FROM jenis_surat ORDER BY id_jenis_surat ASC");
+        $rowsJs = [];
+        $stmtJs = $conn->prepare("
+            SELECT js.*, k.nama_kategori
+            FROM jenis_surat js
+            LEFT JOIN kategori k ON js.id_kategori = k.id_kategori
+            ORDER BY js.id_jenis_surat ASC
+        ");
+        if ($stmtJs) {
+            $stmtJs->execute();
+            $resJs = $stmtJs->get_result();
+            if ($resJs) {
+                while ($r = $resJs->fetch_assoc()) {
+                    $rowsJs[] = $r;
+                }
+            }
+            $stmtJs->close();
         }
     ?>
     <div class="table-responsive">
@@ -150,37 +207,54 @@ require_once '../includes/sidebar_admin.php';
                 <tr>
                     <th>Kode</th>
                     <th>Nama surat</th>
-                    <th>Lingkup Proses</th>
+                    <th>Kategori / Lingkup</th>
                     <th>Estimasi hari</th>
                     <th>Aktif</th>
                 </tr>
             </thead>
             <tbody class="small">
-                <?php while ($r = mysqli_fetch_assoc($q_js)): 
-                    $lingkup = $r['nama_kategori'] ?? ($r['kategori'] ?? (($r['selesai_di_prodi'] ?? 1) ? 'Tingkat Prodi' : 'Prodi & Fakultas (Sinergi)'));
+                <?php if (empty($rowsJs)): ?>
+                    <tr><td colspan="5" class="text-center py-3 text-muted">Belum ada data jenis surat.</td></tr>
+                <?php else: foreach ($rowsJs as $r):
+                    $lingkup = $r['nama_kategori'] ?? (($r['selesai_di_prodi'] ?? 1) ? 'Tingkat Prodi' : 'Prodi & Fakultas (Sinergi)');
+                    $isAktif = (int) ($r['is_active'] ?? 0) === 1;
                 ?>
                 <tr>
                     <td class="fw-semibold text-muted"><?= htmlspecialchars($r['kode_surat']) ?></td>
                     <td class="fw-semibold"><?= htmlspecialchars($r['nama_surat']) ?></td>
                     <td><?= htmlspecialchars($lingkup) ?></td>
-                    <td><?= (int)$r['estimasi_hari'] ?> hari</td>
+                    <td><?= (int) $r['estimasi_hari'] ?> hari</td>
                     <td>
-                        <a href="?toggle_jenis=<?= $r['id_jenis_surat'] ?>" class="text-decoration-none">
-                            <?php if ($r['is_active']): ?>
-                                <span class="badge bg-success px-3 py-2 rounded-pill">Aktif</span>
-                            <?php else: ?>
-                                <span class="badge bg-secondary px-3 py-2 rounded-pill">Nonaktif</span>
-                            <?php endif; ?>
-                        </a>
+                        <form method="POST" class="m-0 d-inline">
+                            <input type="hidden" name="id_jenis_surat" value="<?= (int) $r['id_jenis_surat'] ?>">
+                            <button type="submit" name="toggle_jenis" class="btn btn-link p-0 text-decoration-none">
+                                <?php if ($isAktif): ?>
+                                    <span class="badge bg-success px-3 py-2 rounded-pill">Aktif</span>
+                                <?php else: ?>
+                                    <span class="badge bg-secondary px-3 py-2 rounded-pill">Nonaktif</span>
+                                <?php endif; ?>
+                            </button>
+                        </form>
                     </td>
                 </tr>
-                <?php endwhile; ?>
+                <?php endforeach; endif; ?>
             </tbody>
         </table>
     </div>
 
     <?php elseif ($tab === 'persyaratan'):
-        $q_pd = mysqli_query($conn, "SELECT * FROM persyaratan_dokumen ORDER BY id_syarat ASC");
+        $rowsPd = [];
+        $stmtPd = $conn->prepare("SELECT * FROM persyaratan_dokumen ORDER BY id_syarat ASC");
+        if ($stmtPd) {
+            $stmtPd->execute();
+            $resPd = $stmtPd->get_result();
+            if ($resPd) {
+                while ($r = $resPd->fetch_assoc()) {
+                    $rowsPd[] = $r;
+                }
+            }
+            $stmtPd->close();
+        }
     ?>
     <div class="table-responsive">
         <table class="table align-middle mb-0 small">
@@ -193,56 +267,95 @@ require_once '../includes/sidebar_admin.php';
                 </tr>
             </thead>
             <tbody>
-                <?php $no = 1; while ($r = mysqli_fetch_assoc($q_pd)): ?>
+                <?php if (empty($rowsPd)): ?>
+                    <tr><td colspan="4" class="text-center py-3 text-muted">Belum ada data persyaratan dokumen.</td></tr>
+                <?php else: $no = 1; foreach ($rowsPd as $r): ?>
                 <tr>
                     <td class="text-muted"><?= $no++ ?></td>
                     <td class="fw-semibold"><?= htmlspecialchars($r['nama_syarat']) ?></td>
-                    <td><span class="badge bg-light text-dark border"><?= strtoupper($r['format_file'] ?? 'PDF') ?></span></td>
-                    <td><?= (int)($r['max_size_mb'] ?? 5) ?> MB</td>
+                    <td><span class="badge bg-light text-dark border"><?= htmlspecialchars(strtoupper((string) ($r['format_file'] ?? 'PDF'))) ?></span></td>
+                    <td><?= (int) ($r['max_size_mb'] ?? 5) ?> MB</td>
                 </tr>
-                <?php endwhile; ?>
+                <?php endforeach; endif; ?>
             </tbody>
         </table>
     </div>
 
     <?php elseif ($tab === 'disposisi'):
-        $q_sp = mysqli_query($conn, "SELECT * FROM status_pengajuan ORDER BY urutan ASC");
+        $rowsSp = [];
+        $stmtSp = $conn->prepare("SELECT * FROM status_pengajuan ORDER BY urutan ASC");
+        if ($stmtSp) {
+            $stmtSp->execute();
+            $resSp = $stmtSp->get_result();
+            if ($resSp) {
+                while ($r = $resSp->fetch_assoc()) {
+                    $rowsSp[] = $r;
+                }
+            }
+            $stmtSp->close();
+        }
     ?>
     <div class="mb-2 text-muted small">Tahapan status alur pemrosesan surat di sistem:</div>
     <table class="table align-middle mb-0 small">
         <thead class="table-light text-muted"><tr><th>Urutan</th><th>Kode Status</th><th>Nama Tahapan</th></tr></thead>
         <tbody>
-            <?php while ($r = mysqli_fetch_assoc($q_sp)): ?>
+            <?php if (empty($rowsSp)): ?>
+                <tr><td colspan="3" class="text-center py-3 text-muted">Belum ada data status pengajuan.</td></tr>
+            <?php else: foreach ($rowsSp as $r): ?>
             <tr>
-                <td>Langkah <?= (int)$r['urutan'] ?></td>
+                <td>Langkah <?= (int) $r['urutan'] ?></td>
                 <td class="fw-semibold text-muted"><?= htmlspecialchars($r['kode_status']) ?></td>
                 <td class="fw-semibold"><?= htmlspecialchars($r['nama_status']) ?></td>
             </tr>
-            <?php endwhile; ?>
+            <?php endforeach; endif; ?>
         </tbody>
     </table>
 
     <?php elseif ($tab === 'prodi'):
-        $q_pr = mysqli_query($conn, "
+        $rowsPr = [];
+        $stmtPr = $conn->prepare("
             SELECT p.*, j.nama_jenjang
-            FROM program_studi p 
+            FROM program_studi p
             LEFT JOIN jenjang_studi j ON p.id_jenjang = j.id_jenjang
             ORDER BY p.id_prodi ASC
         ");
-        $q_ds = mysqli_query($conn, "SELECT * FROM dosen ORDER BY nama_dosen ASC");
-        $dosen_cols = get_columns($conn, 'dosen');
+        if ($stmtPr) {
+            $stmtPr->execute();
+            $resPr = $stmtPr->get_result();
+            if ($resPr) {
+                while ($r = $resPr->fetch_assoc()) {
+                    $rowsPr[] = $r;
+                }
+            }
+            $stmtPr->close();
+        }
+
+        $rowsDs = [];
+        $stmtDs = $conn->prepare("SELECT * FROM dosen ORDER BY nama_dosen ASC");
+        if ($stmtDs) {
+            $stmtDs->execute();
+            $resDs = $stmtDs->get_result();
+            if ($resDs) {
+                while ($d = $resDs->fetch_assoc()) {
+                    $rowsDs[] = $d;
+                }
+            }
+            $stmtDs->close();
+        }
     ?>
     <h6 class="fw-bold mb-2">Daftar Program Studi</h6>
     <table class="table align-middle mb-4 small">
         <thead class="table-light text-muted"><tr><th>Kode</th><th>Jenjang</th><th>Program Studi</th></tr></thead>
         <tbody>
-            <?php while ($r = mysqli_fetch_assoc($q_pr)): ?>
+            <?php if (empty($rowsPr)): ?>
+                <tr><td colspan="3" class="text-center py-3 text-muted">Belum ada data program studi.</td></tr>
+            <?php else: foreach ($rowsPr as $r): ?>
             <tr>
                 <td class="fw-bold"><?= htmlspecialchars($r['kode_prodi']) ?></td>
                 <td><?= htmlspecialchars($r['nama_jenjang'] ?? '-') ?></td>
                 <td><?= htmlspecialchars($r['nama_prodi']) ?></td>
             </tr>
-            <?php endwhile; ?>
+            <?php endforeach; endif; ?>
         </tbody>
     </table>
 
@@ -251,38 +364,51 @@ require_once '../includes/sidebar_admin.php';
         <thead class="table-light text-muted">
             <tr>
                 <th>NIP</th>
+                <th>NIDN</th>
                 <th>Nama Dosen</th>
-                <?php if (in_array('email', $dosen_cols)): ?><th>Email</th><?php endif; ?>
-                <?php if (in_array('no_hp', $dosen_cols)): ?><th>No. HP</th><?php endif; ?>
+                <th>Gelar</th>
             </tr>
         </thead>
         <tbody>
-            <?php while ($d = mysqli_fetch_assoc($q_ds)): ?>
+            <?php if (empty($rowsDs)): ?>
+                <tr><td colspan="4" class="text-center py-3 text-muted">Belum ada data dosen.</td></tr>
+            <?php else: foreach ($rowsDs as $d): ?>
             <tr>
-                <td class="fw-semibold text-muted"><?= htmlspecialchars($d['nip']) ?></td>
+                <td class="fw-semibold text-muted"><?= htmlspecialchars($d['nip_dosen']) ?></td>
+                <td class="text-muted"><?= htmlspecialchars($d['nidn']) ?></td>
                 <td class="fw-semibold"><?= htmlspecialchars($d['nama_dosen']) ?></td>
-                <?php if (in_array('email', $dosen_cols)): ?><td class="text-muted"><?= htmlspecialchars($d['email'] ?? '-') ?></td><?php endif; ?>
-                <?php if (in_array('no_hp', $dosen_cols)): ?><td class="text-muted"><?= htmlspecialchars($d['no_hp'] ?? '-') ?></td><?php endif; ?>
+                <td class="text-muted"><?= htmlspecialchars($d['gelar'] ?? '-') ?></td>
             </tr>
-            <?php endwhile; ?>
+            <?php endforeach; endif; ?>
         </tbody>
     </table>
 
     <?php elseif ($tab === 'jadwal'):
-        if (table_exists($conn, 'hari_libur')) {
-            $q_hl = mysqli_query($conn, "SELECT * FROM hari_libur");
-            if (mysqli_num_rows($q_hl) > 0) {
-                $first = mysqli_fetch_assoc($q_hl);
-                mysqli_data_seek($q_hl, 0);
+        if (table_exists_master($conn, 'hari_libur')) {
+            $rowsHl = [];
+            $stmtHl = $conn->prepare("SELECT * FROM hari_libur ORDER BY tanggal ASC");
+            if ($stmtHl) {
+                $stmtHl->execute();
+                $resHl = $stmtHl->get_result();
+                if ($resHl) {
+                    while ($r = $resHl->fetch_assoc()) {
+                        $rowsHl[] = $r;
+                    }
+                }
+                $stmtHl->close();
+            }
+
+            if (!empty($rowsHl)) {
+                $cols = array_keys($rowsHl[0]);
                 echo '<table class="table align-middle mb-0 small"><thead class="table-light text-muted"><tr>';
-                foreach (array_keys($first) as $col) {
-                    echo '<th>' . htmlspecialchars(ucwords(str_replace('_', ' ', $col))) . '</th>';
+                foreach ($cols as $col) {
+                    echo '<th>' . htmlspecialchars(ucwords(str_replace('_', ' ', (string) $col))) . '</th>';
                 }
                 echo '</tr></thead><tbody>';
-                while ($r = mysqli_fetch_assoc($q_hl)) {
+                foreach ($rowsHl as $r) {
                     echo '<tr>';
                     foreach ($r as $val) {
-                        echo '<td>' . htmlspecialchars((string)$val) . '</td>';
+                        echo '<td>' . htmlspecialchars((string) $val) . '</td>';
                     }
                     echo '</tr>';
                 }
@@ -311,8 +437,21 @@ require_once '../includes/sidebar_admin.php';
                     <input type="text" name="nama_surat" class="form-control form-control-sm" required>
                 </div>
                 <div class="mb-2">
+                    <label class="form-label fw-semibold">Kategori</label>
+                    <select name="id_kategori" class="form-select form-select-sm" required>
+                        <option value="">-- Pilih Kategori --</option>
+                        <?php foreach ($daftarKategori as $kat): ?>
+                            <option value="<?= (int) $kat['id_kategori'] ?>"><?= htmlspecialchars($kat['nama_kategori']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="mb-2">
                     <label class="form-label fw-semibold">Estimasi Hari Kerja</label>
                     <input type="number" name="estimasi_hari" class="form-control form-control-sm" value="3" min="1" required>
+                </div>
+                <div class="mb-2">
+                    <label class="form-label fw-semibold">Format Nomor Surat</label>
+                    <input type="text" name="format_nomor" class="form-control form-control-sm" placeholder="{nomor}/FT-UNIV/{kode_prodi}/KODE/{bulan_romawi}/{tahun}">
                 </div>
                 <div class="form-check mt-2">
                     <input class="form-check-input" type="checkbox" name="selesai_di_prodi" id="chkProdi" checked>
@@ -338,8 +477,8 @@ require_once '../includes/sidebar_admin.php';
                     <label class="form-label fw-semibold">Format File yang Diizinkan</label>
                     <select name="format_file" class="form-select form-select-sm" required>
                         <option value="pdf">PDF (.pdf)</option>
-                        <option value="pdf,jpg,png">PDF / Gambar (.pdf, .jpg, .png)</option>
-                        <option value="docx,pdf">Word / PDF (.docx, .pdf)</option>
+                        <option value="pdf, jpg, png">PDF / Gambar (.pdf, .jpg, .png)</option>
+                        <option value="pdf, docx">Word / PDF (.pdf, .docx)</option>
                     </select>
                 </div>
                 <div class="mb-2">
@@ -359,20 +498,20 @@ require_once '../includes/sidebar_admin.php';
             <div class="modal-header"><h6 class="modal-title fw-bold">Tambah Dosen Baru</h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
             <div class="modal-body small">
                 <div class="mb-2">
-                    <label class="form-label fw-semibold">NIP</label>
-                    <input type="text" name="nip" class="form-control form-control-sm" placeholder="Contoh: 198504122010121004" required>
+                    <label class="form-label fw-semibold">NIP Dosen</label>
+                    <input type="text" name="nip_dosen" class="form-control form-control-sm" placeholder="Contoh: 198504122010121004" required>
                 </div>
                 <div class="mb-2">
-                    <label class="form-label fw-semibold">Nama Dosen (beserta gelar)</label>
-                    <input type="text" name="nama_dosen" class="form-control form-control-sm" placeholder="Contoh: Dr. Ahmad Fauzi, M.Kom." required>
+                    <label class="form-label fw-semibold">NIDN</label>
+                    <input type="text" name="nidn" class="form-control form-control-sm" placeholder="Contoh: 0412048501" required>
                 </div>
                 <div class="mb-2">
-                    <label class="form-label fw-semibold">Email (opsional)</label>
-                    <input type="email" name="email" class="form-control form-control-sm" placeholder="dosen@upi.edu">
+                    <label class="form-label fw-semibold">Nama Dosen</label>
+                    <input type="text" name="nama_dosen" class="form-control form-control-sm" placeholder="Contoh: Ahmad Fauzi" required>
                 </div>
                 <div class="mb-2">
-                    <label class="form-label fw-semibold">No. HP (opsional)</label>
-                    <input type="text" name="no_hp" class="form-control form-control-sm" placeholder="0812xxxxxxxx">
+                    <label class="form-label fw-semibold">Gelar (opsional)</label>
+                    <input type="text" name="gelar" class="form-control form-control-sm" placeholder="Contoh: Dr., M.Kom.">
                 </div>
             </div>
             <div class="modal-footer"><button type="submit" name="tambah_dosen" class="btn btn-teal btn-sm">Simpan Dosen</button></div>
@@ -381,4 +520,5 @@ require_once '../includes/sidebar_admin.php';
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
-</div></body></html>
+</main></div>
+</body></html>

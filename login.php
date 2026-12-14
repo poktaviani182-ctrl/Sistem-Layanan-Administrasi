@@ -1,42 +1,116 @@
 <?php
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
+
 require_once 'config/koneksi.php';
+
+function getClientIpAddress(): ?string
+{
+    $candidates = [
+        $_SERVER['HTTP_X_FORWARDED_FOR'] ?? null,
+        $_SERVER['HTTP_X_REAL_IP'] ?? null,
+        $_SERVER['REMOTE_ADDR'] ?? null,
+    ];
+
+    foreach ($candidates as $rawIp) {
+        if (!$rawIp) {
+            continue;
+        }
+
+        $parts = explode(',', $rawIp);
+        $ip = trim($parts[0]);
+
+        if (filter_var($ip, FILTER_VALIDATE_IP)) {
+            return $ip === '::1' ? '127.0.0.1' : $ip;
+        }
+    }
+
+    return null;
+}
 
 // Jika sudah login, langsung arahkan sesuai role
 if (isset($_SESSION['id_user']) && isset($_SESSION['id_role'])) {
-    if ($_SESSION['id_role'] == 1) {
+    $sessionRole = (int) $_SESSION['id_role'];
+    if ($sessionRole === 1) {
         header("Location: mahasiswa/dashboard.php");
-    } elseif ($_SESSION['id_role'] == 2) {
+        exit;
+    } elseif ($sessionRole === 2) {
         header("Location: admin/antrian_verifikasi.php");
-    } elseif ($_SESSION['id_role'] == 3) {
+        exit;
+    } elseif ($sessionRole === 3) {
         header("Location: kaprodi/persetujuan.php");
+        exit;
     }
-    exit;
 }
 
 $error = "";
+
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login'])) {
-    $username = mysqli_real_escape_string($conn, trim($_POST['username']));
-    $password = trim($_POST['password']);
+    $username = trim($_POST['username'] ?? '');
+    $password = (string) ($_POST['password'] ?? '');
 
-    $q = mysqli_query($conn, "SELECT * FROM users WHERE username = '$username' AND is_active = 1 LIMIT 1");
-    $user = mysqli_fetch_assoc($q);
-
-    // Mendukung password plain text (dummy) maupun password_hash
-    if ($user && ($password === $user['password'] || password_verify($password, $user['password']))) {
-        $_SESSION['id_user']  = $user['id_user'];
-        $_SESSION['id_role']  = $user['id_role'];
-        $_SESSION['username'] = $user['username'];
-
-        if ($user['id_role'] == 1) {
-            header("Location: mahasiswa/dashboard.php");
-        } elseif ($user['id_role'] == 2) {
-            header("Location: admin/antrian_verifikasi.php");
-        } elseif ($user['id_role'] == 3) {
-            header("Location: kaprodi/persetujuan.php");
-        }
-        exit;
+    if ($username === '' || $password === '') {
+        $error = "NIM / NIP dan kata sandi wajib diisi.";
     } else {
-        $error = "NIM / NIP atau kata sandi tidak sesuai.";
+        $sql = "SELECT u.id_user, u.username, u.password, u.is_active, ur.id_role
+                FROM users u
+                LEFT JOIN user_roles ur ON u.id_user = ur.id_user
+                WHERE u.username = ? AND u.is_active = 1
+                LIMIT 1";
+
+        $stmt = $conn->prepare($sql);
+        if ($stmt) {
+            $stmt->bind_param("s", $username);
+            $stmt->execute();
+            $result = $stmt->get_result();
+            $user = $result ? $result->fetch_assoc() : null;
+            $stmt->close();
+        } else {
+            $user = null;
+        }
+
+        // Mendukung password plain text (dummy) maupun password_hash
+        $passwordValid = $user && (
+            hash_equals((string) $user['password'], $password) ||
+            password_verify($password, (string) $user['password'])
+        );
+
+        if ($passwordValid) {
+            $idRole = isset($user['id_role']) ? (int) $user['id_role'] : 0;
+
+            session_regenerate_id(true);
+            $_SESSION['id_user']  = (int) $user['id_user'];
+            $_SESSION['id_role']  = $idRole;
+            $_SESSION['username'] = $user['username'];
+
+            // Catat aktivitas login ke log_aktivitas (1 = LOGIN)
+            $ipAddress = getClientIpAddress();
+            $stmtLog = $conn->prepare(
+                "INSERT INTO log_aktivitas (id_user, aktivitas, ip_address) VALUES (?, 1, ?)"
+            );
+            if ($stmtLog) {
+                $idUser = (int) $user['id_user'];
+                $stmtLog->bind_param("is", $idUser, $ipAddress);
+                $stmtLog->execute();
+                $stmtLog->close();
+            }
+
+            if ($idRole === 1) {
+                header("Location: mahasiswa/dashboard.php");
+                exit;
+            } elseif ($idRole === 2) {
+                header("Location: admin/antrian_verifikasi.php");
+                exit;
+            } elseif ($idRole === 3) {
+                header("Location: kaprodi/persetujuan.php");
+                exit;
+            } else {
+                $error = "Role akun belum terdaftar.";
+            }
+        } else {
+            $error = "NIM / NIP atau kata sandi tidak sesuai.";
+        }
     }
 }
 ?>
