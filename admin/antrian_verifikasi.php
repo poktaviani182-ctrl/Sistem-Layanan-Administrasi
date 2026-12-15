@@ -7,13 +7,46 @@ $idProdiStaf = isset($idProdiStaf) && (int) $idProdiStaf > 0 ? (int) $idProdiSta
 
 $errorMsg = '';
 
+function verifikasi_pengajuan_in_scope(mysqli $conn, int $idPengajuan, ?int $idProdiStaf): bool
+{
+    if ($idPengajuan <= 0) {
+        return false;
+    }
+    if ($idProdiStaf === null) {
+        $stmt = $conn->prepare("SELECT 1 FROM pengajuan_surat WHERE id_pengajuan = ? LIMIT 1");
+        if (!$stmt) {
+            return false;
+        }
+        $stmt->bind_param("i", $idPengajuan);
+    } else {
+        $stmt = $conn->prepare("
+            SELECT 1
+            FROM pengajuan_surat ps
+            JOIN mahasiswa m ON ps.nim = m.nim
+            WHERE ps.id_pengajuan = ? AND m.id_prodi = ?
+            LIMIT 1
+        ");
+        if (!$stmt) {
+            return false;
+        }
+        $stmt->bind_param("ii", $idPengajuan, $idProdiStaf);
+    }
+    $stmt->execute();
+    $res = $stmt->get_result();
+    $ok = ($res instanceof mysqli_result) && $res->num_rows > 0;
+    $stmt->close();
+    return $ok;
+}
+
 // 1. Aksi Validasi per Dokumen (Valid / Tolak) via POST
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['aksi_validasi_doc'])) {
     $id_lam = (int) ($_POST['id_lampiran'] ?? 0);
     $id_p   = (int) ($_POST['id_pengajuan'] ?? 0);
     $st_doc = (($_POST['status_doc'] ?? '') === 'Valid') ? 'Valid' : 'Ditolak';
 
-    if ($id_lam > 0 && $id_p > 0) {
+    if ($id_lam <= 0 || $id_p <= 0 || !verifikasi_pengajuan_in_scope($conn, $id_p, $idProdiStaf)) {
+        $errorMsg = "Pengajuan atau dokumen tidak ditemukan dalam cakupan program studi Anda.";
+    } else {
         $stmtDoc = $conn->prepare(
             "UPDATE lampiran_pengajuan SET status_validasi = ?, nip_staf_validator = ? WHERE id_lampiran = ? AND id_pengajuan = ?"
         );
@@ -38,128 +71,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan']) && !i
     $id_p    = (int) $_POST['id_pengajuan'];
     $catatan = trim($_POST['catatan_revisi'] ?? '');
 
-    $stmtInfo = $conn->prepare("
-        SELECT ps.kode_antrian, js.nama_surat, u.id_user AS id_u_mhs
-        FROM pengajuan_surat ps
-        JOIN jenis_surat js ON ps.id_jenis_surat = js.id_jenis_surat
-        JOIN mahasiswa m ON ps.nim = m.nim
-        JOIN users u ON m.nim = u.username
-        WHERE ps.id_pengajuan = ?
-        LIMIT 1
-    ");
-    $info_m = null;
-    if ($stmtInfo) {
-        $stmtInfo->bind_param("i", $id_p);
-        $stmtInfo->execute();
-        $resInfo = $stmtInfo->get_result();
-        $info_m = $resInfo ? $resInfo->fetch_assoc() : null;
-        $stmtInfo->close();
-    }
-
-    $id_u_mhs = (int) ($info_m['id_u_mhs'] ?? 0);
-
-    if (isset($_POST['btn_revisi'])) {
-        $pesan_rev = $catatan !== ''
-            ? $catatan
-            : 'Terdapat dokumen persyaratan yang belum sesuai. Silakan unggah ulang dokumen yang ditolak.';
-
-        $okAll = true;
-
-        $stmtUpd = $conn->prepare("UPDATE pengajuan_surat SET id_status_terkini = 3 WHERE id_pengajuan = ?");
-        if ($stmtUpd) {
-            $stmtUpd->bind_param("i", $id_p);
-            if (!$stmtUpd->execute()) {
-                error_log("Gagal update status revisi: " . $stmtUpd->error);
-                $okAll = false;
-            }
-            $stmtUpd->close();
-        } else {
-            $okAll = false;
-        }
-
-        $stmtRev = $conn->prepare(
-            "INSERT INTO catatan_revisi (id_pengajuan, id_user_aktor, pesan_revisi, is_resolved, created_at)
-             VALUES (?, ?, ?, 0, NOW())"
-        );
-        if ($stmtRev) {
-            $stmtRev->bind_param("iis", $id_p, $idUserAdmin, $pesan_rev);
-            if (!$stmtRev->execute()) {
-                error_log("Gagal insert catatan revisi: " . $stmtRev->error);
-                $okAll = false;
-            }
-            $stmtRev->close();
-        } else {
-            $okAll = false;
-        }
-
-        $ketRiwayat = "Admin meminta revisi: " . $pesan_rev;
-        $stmtRsp = $conn->prepare(
-            "INSERT INTO riwayat_status_pengajuan (id_pengajuan, id_status, id_user_aktor, keterangan, waktu_perubahan)
-             VALUES (?, 3, ?, ?, NOW())"
-        );
-        if ($stmtRsp) {
-            $stmtRsp->bind_param("iis", $id_p, $idUserAdmin, $ketRiwayat);
-            if (!$stmtRsp->execute()) {
-                error_log("Gagal insert riwayat revisi: " . $stmtRsp->error);
-                $okAll = false;
-            }
-            $stmtRsp->close();
-        } else {
-            $okAll = false;
-        }
-
-        if ($id_u_mhs > 0) {
-            $judulNotif = "Dokumen perlu revisi";
-            $stmtNotif = $conn->prepare(
-                "INSERT INTO notifikasi (id_user, id_pengajuan, judul, pesan, channel, is_read, created_at)
-                 VALUES (?, ?, ?, ?, 'Web', 0, NOW())"
-            );
-            if ($stmtNotif) {
-                $stmtNotif->bind_param("iiss", $id_u_mhs, $id_p, $judulNotif, $pesan_rev);
-                if (!$stmtNotif->execute()) {
-                    error_log("Gagal insert notifikasi revisi: " . $stmtNotif->error);
-                }
-                $stmtNotif->close();
-            }
-        }
-
-        if ($okAll) {
-            header("Location: antrian_verifikasi.php?msg=revisi");
-            exit;
-        }
-        $errorMsg = "Terjadi kendala saat menyimpan permintaan revisi.";
-    }
-
-    if (isset($_POST['btn_teruskan'])) {
-        // Pastikan tidak ada dokumen yang Ditolak atau belum berstatus Valid
-        $adaDokBermasalah = false;
-        $stmtCekDoc = $conn->prepare("
-            SELECT COUNT(*) AS bermasalah
-            FROM lampiran_pengajuan
-            WHERE id_pengajuan = ?
-              AND (status_validasi IS NULL OR status_validasi <> 'Valid')
+    if (!verifikasi_pengajuan_in_scope($conn, $id_p, $idProdiStaf)) {
+        $errorMsg = "Pengajuan tidak ditemukan atau berada di luar cakupan program studi Anda.";
+    } else {
+        $stmtInfo = $conn->prepare("
+            SELECT ps.kode_antrian, js.nama_surat, u.id_user AS id_u_mhs
+            FROM pengajuan_surat ps
+            JOIN jenis_surat js ON ps.id_jenis_surat = js.id_jenis_surat
+            JOIN mahasiswa m ON ps.nim = m.nim
+            JOIN users u ON m.nim = u.username
+            WHERE ps.id_pengajuan = ?
+            LIMIT 1
         ");
-        if ($stmtCekDoc) {
-            $stmtCekDoc->bind_param("i", $id_p);
-            $stmtCekDoc->execute();
-            $resCekDoc = $stmtCekDoc->get_result();
-            if ($rowCekDoc = $resCekDoc ? $resCekDoc->fetch_assoc() : null) {
-                $adaDokBermasalah = ((int) ($rowCekDoc['bermasalah'] ?? 0)) > 0;
-            }
-            $stmtCekDoc->close();
+        $info_m = null;
+        if ($stmtInfo) {
+            $stmtInfo->bind_param("i", $id_p);
+            $stmtInfo->execute();
+            $resInfo = $stmtInfo->get_result();
+            $info_m = ($resInfo instanceof mysqli_result) ? $resInfo->fetch_assoc() : null;
+            $stmtInfo->close();
         }
 
-        if ($adaDokBermasalah) {
-            $errorMsg = "Tidak dapat meneruskan ke Kaprodi sebelum seluruh dokumen berstatus Valid.";
-        } else {
+        $id_u_mhs = (int) ($info_m['id_u_mhs'] ?? 0);
+
+        if (isset($_POST['btn_revisi'])) {
+            $pesan_rev = $catatan !== ''
+                ? $catatan
+                : 'Terdapat dokumen persyaratan yang belum sesuai. Silakan unggah ulang dokumen yang ditolak.';
+
             $okAll = true;
 
-            // Ubah status ke 5 (Menunggu TTD / Persetujuan Kaprodi)
-            $stmtUpd = $conn->prepare("UPDATE pengajuan_surat SET id_status_terkini = 5 WHERE id_pengajuan = ?");
+            $stmtUpd = $conn->prepare("UPDATE pengajuan_surat SET id_status_terkini = 3 WHERE id_pengajuan = ?");
             if ($stmtUpd) {
                 $stmtUpd->bind_param("i", $id_p);
                 if (!$stmtUpd->execute()) {
-                    error_log("Gagal update status teruskan: " . $stmtUpd->error);
+                    error_log("Gagal update status revisi: " . $stmtUpd->error);
                     $okAll = false;
                 }
                 $stmtUpd->close();
@@ -167,15 +113,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan']) && !i
                 $okAll = false;
             }
 
-            $ketRiwayat = "Berkas valid, draf surat diteruskan ke Kaprodi";
+            $stmtRev = $conn->prepare(
+                "INSERT INTO catatan_revisi (id_pengajuan, id_user_aktor, pesan_revisi, is_resolved, created_at)
+                 VALUES (?, ?, ?, 0, NOW())"
+            );
+            if ($stmtRev) {
+                $stmtRev->bind_param("iis", $id_p, $idUserAdmin, $pesan_rev);
+                if (!$stmtRev->execute()) {
+                    error_log("Gagal insert catatan revisi: " . $stmtRev->error);
+                    $okAll = false;
+                }
+                $stmtRev->close();
+            } else {
+                $okAll = false;
+            }
+
+            $ketRiwayat = "Admin meminta revisi: " . $pesan_rev;
             $stmtRsp = $conn->prepare(
                 "INSERT INTO riwayat_status_pengajuan (id_pengajuan, id_status, id_user_aktor, keterangan, waktu_perubahan)
-                 VALUES (?, 5, ?, ?, NOW())"
+                 VALUES (?, 3, ?, ?, NOW())"
             );
             if ($stmtRsp) {
                 $stmtRsp->bind_param("iis", $id_p, $idUserAdmin, $ketRiwayat);
                 if (!$stmtRsp->execute()) {
-                    error_log("Gagal insert riwayat teruskan: " . $stmtRsp->error);
+                    error_log("Gagal insert riwayat revisi: " . $stmtRsp->error);
                     $okAll = false;
                 }
                 $stmtRsp->close();
@@ -183,27 +144,101 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan']) && !i
                 $okAll = false;
             }
 
-            if ($id_u_mhs > 0 && $info_m) {
-                $judulNotif = "Menunggu tanda tangan Kaprodi";
-                $pesanNotif = "Draf {$info_m['nama_surat']} ({$info_m['kode_antrian']}) telah lolos verifikasi admin dan diteruskan ke Kaprodi.";
+            if ($id_u_mhs > 0) {
+                $judulNotif = "Dokumen perlu revisi";
                 $stmtNotif = $conn->prepare(
                     "INSERT INTO notifikasi (id_user, id_pengajuan, judul, pesan, channel, is_read, created_at)
                      VALUES (?, ?, ?, ?, 'Web', 0, NOW())"
                 );
                 if ($stmtNotif) {
-                    $stmtNotif->bind_param("iiss", $id_u_mhs, $id_p, $judulNotif, $pesanNotif);
+                    $stmtNotif->bind_param("iiss", $id_u_mhs, $id_p, $judulNotif, $pesan_rev);
                     if (!$stmtNotif->execute()) {
-                        error_log("Gagal insert notifikasi teruskan: " . $stmtNotif->error);
+                        error_log("Gagal insert notifikasi revisi: " . $stmtNotif->error);
                     }
                     $stmtNotif->close();
                 }
             }
 
             if ($okAll) {
-                header("Location: antrian_verifikasi.php?msg=teruskan");
+                header("Location: antrian_verifikasi.php?msg=revisi");
                 exit;
             }
-            $errorMsg = "Terjadi kendala saat meneruskan pengajuan ke Kaprodi.";
+            $errorMsg = "Terjadi kendala saat menyimpan permintaan revisi.";
+        }
+
+        if (isset($_POST['btn_teruskan'])) {
+            $adaDokBermasalah = false;
+            $stmtCekDoc = $conn->prepare("
+                SELECT COUNT(*) AS bermasalah
+                FROM lampiran_pengajuan
+                WHERE id_pengajuan = ?
+                  AND (status_validasi IS NULL OR status_validasi <> 'Valid')
+            ");
+            if ($stmtCekDoc) {
+                $stmtCekDoc->bind_param("i", $id_p);
+                $stmtCekDoc->execute();
+                $resCekDoc = $stmtCekDoc->get_result();
+                if ($resCekDoc instanceof mysqli_result && ($rowCekDoc = $resCekDoc->fetch_assoc())) {
+                    $adaDokBermasalah = ((int) ($rowCekDoc['bermasalah'] ?? 0)) > 0;
+                }
+                $stmtCekDoc->close();
+            }
+
+            if ($adaDokBermasalah) {
+                $errorMsg = "Tidak dapat meneruskan ke Kaprodi sebelum seluruh dokumen berstatus Valid.";
+            } else {
+                $okAll = true;
+
+                $stmtUpd = $conn->prepare("UPDATE pengajuan_surat SET id_status_terkini = 5 WHERE id_pengajuan = ?");
+                if ($stmtUpd) {
+                    $stmtUpd->bind_param("i", $id_p);
+                    if (!$stmtUpd->execute()) {
+                        error_log("Gagal update status teruskan: " . $stmtUpd->error);
+                        $okAll = false;
+                    }
+                    $stmtUpd->close();
+                } else {
+                    $okAll = false;
+                }
+
+                $ketRiwayat = "Berkas valid, draf surat diteruskan ke Kaprodi";
+                $stmtRsp = $conn->prepare(
+                    "INSERT INTO riwayat_status_pengajuan (id_pengajuan, id_status, id_user_aktor, keterangan, waktu_perubahan)
+                     VALUES (?, 5, ?, ?, NOW())"
+                );
+                if ($stmtRsp) {
+                    $stmtRsp->bind_param("iis", $id_p, $idUserAdmin, $ketRiwayat);
+                    if (!$stmtRsp->execute()) {
+                        error_log("Gagal insert riwayat teruskan: " . $stmtRsp->error);
+                        $okAll = false;
+                    }
+                    $stmtRsp->close();
+                } else {
+                    $okAll = false;
+                }
+
+                if ($id_u_mhs > 0 && $info_m) {
+                    $judulNotif = "Menunggu tanda tangan Kaprodi";
+                    $pesanNotif = "Draf {$info_m['nama_surat']} ({$info_m['kode_antrian']}) telah lolos verifikasi admin dan diteruskan ke Kaprodi.";
+                    $stmtNotif = $conn->prepare(
+                        "INSERT INTO notifikasi (id_user, id_pengajuan, judul, pesan, channel, is_read, created_at)
+                         VALUES (?, ?, ?, ?, 'Web', 0, NOW())"
+                    );
+                    if ($stmtNotif) {
+                        $stmtNotif->bind_param("iiss", $id_u_mhs, $id_p, $judulNotif, $pesanNotif);
+                        if (!$stmtNotif->execute()) {
+                            error_log("Gagal insert notifikasi teruskan: " . $stmtNotif->error);
+                        }
+                        $stmtNotif->close();
+                    }
+                }
+
+                if ($okAll) {
+                    header("Location: antrian_verifikasi.php?msg=teruskan");
+                    exit;
+                }
+                $errorMsg = "Terjadi kendala saat meneruskan pengajuan ke Kaprodi.";
+            }
         }
     }
 }
@@ -230,7 +265,7 @@ if ($idProdiStaf !== null) {
         $stmtCnt->bind_param("i", $idProdiStaf);
         $stmtCnt->execute();
         $resCnt = $stmtCnt->get_result();
-        if ($rowCnt = $resCnt ? $resCnt->fetch_assoc() : null) {
+        if ($resCnt instanceof mysqli_result && ($rowCnt = $resCnt->fetch_assoc())) {
             $cnt = $rowCnt;
         }
         $stmtCnt->close();
@@ -248,7 +283,7 @@ if ($idProdiStaf !== null) {
     if ($stmtCnt) {
         $stmtCnt->execute();
         $resCnt = $stmtCnt->get_result();
-        if ($rowCnt = $resCnt ? $resCnt->fetch_assoc() : null) {
+        if ($resCnt instanceof mysqli_result && ($rowCnt = $resCnt->fetch_assoc())) {
             $cnt = $rowCnt;
         }
         $stmtCnt->close();
@@ -289,7 +324,7 @@ if ($stmtList) {
     }
     $stmtList->execute();
     $resList = $stmtList->get_result();
-    if ($resList) {
+    if ($resList instanceof mysqli_result) {
         while ($r = $resList->fetch_assoc()) {
             $antrian[] = $r;
         }
@@ -320,7 +355,7 @@ if ($aktif) {
         $stmtDocs->bind_param("i", $id_p_aktif);
         $stmtDocs->execute();
         $resDocs = $stmtDocs->get_result();
-        if ($resDocs) {
+        if ($resDocs instanceof mysqli_result) {
             while ($d = $resDocs->fetch_assoc()) {
                 $docsList[] = $d;
             }
@@ -338,7 +373,7 @@ require_once '../includes/sidebar_admin.php';
 </div>
 
 <?php if ($errorMsg !== ''): ?>
-    <div class="alert alert-danger py-2 small"><?= htmlspecialchars($errorMsg) ?></div>
+    <div class="alert alert-danger py-2 small"><?= htmlspecialchars($errorMsg, ENT_QUOTES, 'UTF-8') ?></div>
 <?php elseif (isset($_GET['msg']) && $_GET['msg'] === 'teruskan'): ?>
     <div class="alert alert-success py-2 small">Pengajuan berhasil diverifikasi dan diteruskan ke Kaprodi.</div>
 <?php elseif (isset($_GET['msg']) && $_GET['msg'] === 'revisi'): ?>
@@ -373,11 +408,11 @@ require_once '../includes/sidebar_admin.php';
         <div class="card-queue mb-3 d-flex justify-content-between align-items-center <?= $is_act ?>">
             <div>
                 <div class="d-flex align-items-center gap-2 mb-1">
-                    <span class="text-muted" style="font-size:11px;"><?= htmlspecialchars($item['kode_antrian']) ?></span>
-                    <span class="badge-urg <?= $b_cls ?>"><?= htmlspecialchars($b_txt) ?></span>
+                    <span class="text-muted" style="font-size:11px;"><?= htmlspecialchars((string) $item['kode_antrian'], ENT_QUOTES, 'UTF-8') ?></span>
+                    <span class="badge-urg <?= $b_cls ?>"><?= htmlspecialchars((string) $b_txt, ENT_QUOTES, 'UTF-8') ?></span>
                 </div>
-                <div class="fw-bold text-dark"><?= htmlspecialchars($item['nama_lengkap']) ?></div>
-                <div class="text-muted small"><?= htmlspecialchars($item['nama_surat']) ?></div>
+                <div class="fw-bold text-dark"><?= htmlspecialchars((string) $item['nama_lengkap'], ENT_QUOTES, 'UTF-8') ?></div>
+                <div class="text-muted small"><?= htmlspecialchars((string) $item['nama_surat'], ENT_QUOTES, 'UTF-8') ?></div>
             </div>
             <a href="?filter=<?= urlencode($filter) ?>&id=<?= (int) $item['id_pengajuan'] ?>" class="btn <?= $is_act ? 'btn-teal' : 'btn-outline-secondary' ?> btn-sm px-3">
                 Verifikasi
@@ -392,10 +427,10 @@ require_once '../includes/sidebar_admin.php';
             $id_p = (int) $aktif['id_pengajuan'];
         ?>
         <div class="card-clean p-4">
-            <div class="text-muted small mb-1"><?= htmlspecialchars($aktif['kode_antrian']) ?></div>
+            <div class="text-muted small mb-1"><?= htmlspecialchars((string) $aktif['kode_antrian'], ENT_QUOTES, 'UTF-8') ?></div>
             <h5 class="fw-bold mb-1">Detail verifikasi</h5>
             <div class="text-muted small mb-4">
-                <?= htmlspecialchars($aktif['nama_lengkap']) ?> (NIM <?= htmlspecialchars($aktif['nim']) ?> &bull; <?= htmlspecialchars($aktif['kode_prodi']) ?>) &bull; Dibutuhkan <?= htmlspecialchars(tgl_indo($aktif['tanggal_dibutuhkan'])) ?>
+                <?= htmlspecialchars((string) $aktif['nama_lengkap'], ENT_QUOTES, 'UTF-8') ?> (NIM <?= htmlspecialchars((string) $aktif['nim'], ENT_QUOTES, 'UTF-8') ?> &bull; <?= htmlspecialchars((string) $aktif['kode_prodi'], ENT_QUOTES, 'UTF-8') ?>) &bull; Dibutuhkan <?= htmlspecialchars((string) tgl_indo((string) $aktif['tanggal_dibutuhkan']), ENT_QUOTES, 'UTF-8') ?>
             </div>
 
             <div class="fw-semibold small mb-3">Daftar periksa dokumen</div>
@@ -409,12 +444,12 @@ require_once '../includes/sidebar_admin.php';
             ?>
             <div class="border rounded-3 p-3 mb-3" style="<?= $card_style ?>">
                 <div class="d-flex justify-content-between align-items-center mb-2">
-                    <span class="fw-semibold small"><?= htmlspecialchars($doc['nama_syarat']) ?></span>
-                    <span class="badge <?= $badge_st ?>"><?= htmlspecialchars($st) ?></span>
+                    <span class="fw-semibold small"><?= htmlspecialchars((string) $doc['nama_syarat'], ENT_QUOTES, 'UTF-8') ?></span>
+                    <span class="badge <?= $badge_st ?>"><?= htmlspecialchars($st, ENT_QUOTES, 'UTF-8') ?></span>
                 </div>
                 <div class="d-flex justify-content-between align-items-center gap-2">
-                    <a href="../<?= htmlspecialchars($doc['file_path']) ?>" target="_blank" class="small text-decoration-none" style="color:#147D7B;">
-                        <i class="bi bi-file-earmark-pdf me-1"></i><?= htmlspecialchars(basename((string) $doc['file_path'])) ?>
+                    <a href="../<?= htmlspecialchars((string) $doc['file_path'], ENT_QUOTES, 'UTF-8') ?>" target="_blank" class="small text-decoration-none" style="color:#147D7B;">
+                        <i class="bi bi-file-earmark-pdf me-1"></i><?= htmlspecialchars(basename((string) $doc['file_path']), ENT_QUOTES, 'UTF-8') ?>
                     </a>
                     <div class="d-flex gap-1">
                         <form method="POST" class="m-0">

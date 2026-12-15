@@ -1,14 +1,12 @@
 <?php
-// Proses Logout langsung tanpa file logout.php terpisah
-if (isset($_GET['aksi']) && $_GET['aksi'] === 'logout') {
-    $_SESSION = [];
-    session_unset();
-    session_destroy();
-    header("Location: ../index.php");
-    exit;
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
 }
 
-$current_page = basename($_SERVER['PHP_SELF']);
+$current_page = basename((string) ($_SERVER['PHP_SELF'] ?? ''));
+$mhsNama      = (string) ($mhs['nama_lengkap'] ?? 'Mahasiswa');
+$mhsNim       = (string) ($mhs['nim'] ?? '');
+$unreadCount  = (int) ($unread_count ?? 0);
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -133,6 +131,16 @@ $current_page = basename($_SERVER['PHP_SELF']);
             font-size: 11px;
             color: #94A3B8;
         }
+        .btn-logout-icon {
+            background: transparent;
+            border: none;
+            color: rgba(255, 255, 255, 0.65);
+            padding: 4px 6px;
+            cursor: pointer;
+        }
+        .btn-logout-icon:hover {
+            color: #fff;
+        }
         .main-content {
             margin-left: 245px;
             flex: 1;
@@ -222,30 +230,30 @@ $current_page = basename($_SERVER['PHP_SELF']);
 
             <ul class="nav-menu">
                 <li>
-                    <a href="dashboard.php" class="<?= $current_page == 'dashboard.php' ? 'active' : '' ?>">
+                    <a href="dashboard.php" class="<?= $current_page === 'dashboard.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-grid"></i> Dashboard</span>
                     </a>
                 </li>
                 <li>
-                    <a href="ajukan_surat.php" class="<?= $current_page == 'ajukan_surat.php' ? 'active' : '' ?>">
+                    <a href="ajukan_surat.php" class="<?= $current_page === 'ajukan_surat.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-file-earmark-plus"></i> Ajukan surat</span>
                     </a>
                 </li>
                 <li>
-                    <a href="riwayat_pengajuan.php" class="<?= $current_page == 'riwayat_pengajuan.php' ? 'active' : '' ?>">
+                    <a href="riwayat_pengajuan.php" class="<?= $current_page === 'riwayat_pengajuan.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-clock-history"></i> Riwayat pengajuan</span>
                     </a>
                 </li>
                 <li>
-                    <a href="notifikasi.php" class="<?= $current_page == 'notifikasi.php' ? 'active' : '' ?>">
+                    <a href="notifikasi.php" class="<?= $current_page === 'notifikasi.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-bell"></i> Notifikasi</span>
-                        <?php if ($unread_count > 0): ?>
-                            <span class="badge-notif"><?= $unread_count ?></span>
+                        <?php if ($unreadCount > 0): ?>
+                            <span class="badge-notif"><?= $unreadCount ?></span>
                         <?php endif; ?>
                     </a>
                 </li>
                 <li>
-                    <a href="profil.php" class="<?= $current_page == 'profil.php' ? 'active' : '' ?>">
+                    <a href="profil.php" class="<?= $current_page === 'profil.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-person"></i> Profil</span>
                     </a>
                 </li>
@@ -254,12 +262,14 @@ $current_page = basename($_SERVER['PHP_SELF']);
 
         <div class="sidebar-footer">
             <div>
-                <div class="user-mini-name"><?= htmlspecialchars($mhs['nama_lengkap']) ?></div>
-                <div class="user-mini-nim"><?= htmlspecialchars($mhs['nim']) ?></div>
+                <div class="user-mini-name"><?= htmlspecialchars($mhsNama, ENT_QUOTES, 'UTF-8') ?></div>
+                <div class="user-mini-nim"><?= htmlspecialchars($mhsNim, ENT_QUOTES, 'UTF-8') ?></div>
             </div>
-            <a href="?aksi=logout" class="text-white-50 text-decoration-none" title="Keluar">
-                <i class="bi bi-box-arrow-right fs-5"></i>
-            </a>
+            <form method="POST" action="../logout.php" class="m-0">
+                <button type="submit" class="btn-logout-icon" title="Keluar" aria-label="Keluar">
+                    <i class="bi bi-box-arrow-right fs-5"></i>
+                </button>
+            </form>
         </div>
     </aside>
 

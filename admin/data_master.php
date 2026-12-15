@@ -1,23 +1,32 @@
 <?php
 require_once '../includes/auth_admin.php';
 
+$idProdiStaf = isset($idProdiStaf) && (int) $idProdiStaf > 0 ? (int) $idProdiStaf : null;
+
 $tab = $_GET['tab'] ?? 'jenis_surat';
 if (!in_array($tab, ['jenis_surat', 'persyaratan', 'disposisi', 'prodi', 'jadwal'], true)) {
     $tab = 'jenis_surat';
 }
 
 $errorMsg = '';
+$infoMsg  = '';
 
 function table_exists_master(mysqli $conn, string $table): bool
 {
-    $stmt = $conn->prepare("SHOW TABLES LIKE ?");
+    $stmt = $conn->prepare("
+        SELECT 1
+        FROM information_schema.tables
+        WHERE table_schema = DATABASE()
+          AND table_name = ?
+        LIMIT 1
+    ");
     if (!$stmt) {
         return false;
     }
     $stmt->bind_param("s", $table);
     $stmt->execute();
     $res = $stmt->get_result();
-    $exists = $res instanceof mysqli_result && $res->num_rows > 0;
+    $exists = ($res instanceof mysqli_result) && $res->num_rows > 0;
     $stmt->close();
     return $exists;
 }
@@ -107,30 +116,97 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tambah_syarat'])) {
     $tab = 'persyaratan';
 }
 
-// 3. Tambah Dosen Baru
+// 3. Tambah Dosen Baru + Relasi Program Studi (riwayat_jabatan_dosen)
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['tambah_dosen'])) {
     $nipDosen  = trim($_POST['nip_dosen'] ?? '');
     $nidn      = trim($_POST['nidn'] ?? '');
     $namaDosen = trim($_POST['nama_dosen'] ?? '');
     $gelar     = trim($_POST['gelar'] ?? '');
+    $idProdiDs = (int) ($_POST['id_prodi'] ?? ($idProdiStaf ?? 1));
+    $idJabatan = (int) ($_POST['id_jabatan'] ?? 1);
 
-    if ($nipDosen === '' || $nidn === '' || $namaDosen === '') {
-        $errorMsg = "NIP dosen, NIDN, dan nama dosen wajib diisi.";
+    if ($nipDosen === '' || $nidn === '' || $namaDosen === '' || $idProdiDs <= 0) {
+        $errorMsg = "NIP dosen, NIDN, nama dosen, dan program studi wajib diisi.";
     } else {
-        $gelarVal = $gelar !== '' ? $gelar : null;
-        $stmt = $conn->prepare(
-            "INSERT INTO dosen (nip_dosen, nidn, nama_dosen, gelar) VALUES (?, ?, ?, ?)"
-        );
-        if ($stmt) {
-            $stmt->bind_param("ssss", $nipDosen, $nidn, $namaDosen, $gelarVal);
-            if ($stmt->execute()) {
+        // Pastikan nip_dosen ada di tabel users.username (sesuai FK fk_dosen_username)
+        $adaUser = false;
+        $stmtUsr = $conn->prepare("SELECT 1 FROM users WHERE username = ? LIMIT 1");
+        if ($stmtUsr) {
+            $stmtUsr->bind_param("s", $nipDosen);
+            $stmtUsr->execute();
+            $resUsr = $stmtUsr->get_result();
+            $adaUser = ($resUsr instanceof mysqli_result) && $resUsr->num_rows > 0;
+            $stmtUsr->close();
+        }
+
+        if (!$adaUser) {
+            $errorMsg = "NIP/username {$nipDosen} belum terdaftar di tabel users. Tambahkan dulu akun user dengan username yang sama sebelum menambah data dosen.";
+        } else {
+            // Pastikan id_jabatan valid di jabatan_struktural
+            if ($idJabatan <= 0) {
+                $idJabatan = 1;
+            }
+            $stmtJab = $conn->prepare("SELECT id_jabatan FROM jabatan_struktural WHERE id_jabatan = ? LIMIT 1");
+            if ($stmtJab) {
+                $stmtJab->bind_param("i", $idJabatan);
+                $stmtJab->execute();
+                $resJab = $stmtJab->get_result();
+                if (!($resJab instanceof mysqli_result) || $resJab->num_rows === 0) {
+                    $stmtJab->close();
+                    $stmtJabAlt = $conn->prepare("SELECT id_jabatan FROM jabatan_struktural ORDER BY id_jabatan ASC LIMIT 1");
+                    if ($stmtJabAlt) {
+                        $stmtJabAlt->execute();
+                        $resJabAlt = $stmtJabAlt->get_result();
+                        if ($resJabAlt instanceof mysqli_result && ($rowJabAlt = $resJabAlt->fetch_assoc())) {
+                            $idJabatan = (int) $rowJabAlt['id_jabatan'];
+                        }
+                        $stmtJabAlt->close();
+                    }
+                } else {
+                    $stmtJab->close();
+                }
+            }
+
+            $gelarVal   = $gelar !== '' ? $gelar : null;
+            $tglMulai   = date('Y-m-d');
+            $tglSelesai = date('Y-m-d', strtotime('+4 years'));
+
+            $conn->begin_transaction();
+            try {
+                $stmt = $conn->prepare(
+                    "INSERT INTO dosen (nip_dosen, nidn, nama_dosen, gelar) VALUES (?, ?, ?, ?)"
+                );
+                if (!$stmt) {
+                    throw new Exception("Gagal menyiapkan insert dosen.");
+                }
+                $stmt->bind_param("ssss", $nipDosen, $nidn, $namaDosen, $gelarVal);
+                if (!$stmt->execute()) {
+                    throw new Exception($stmt->error);
+                }
                 $stmt->close();
+
+                $stmtRj = $conn->prepare(
+                    "INSERT INTO riwayat_jabatan_dosen
+                     (nip_dosen, id_jabatan, id_prodi, tgl_mulai, tgl_selesai, status_aktif)
+                     VALUES (?, ?, ?, ?, ?, 1)"
+                );
+                if (!$stmtRj) {
+                    throw new Exception("Gagal menyiapkan insert riwayat_jabatan_dosen.");
+                }
+                $stmtRj->bind_param("siiss", $nipDosen, $idJabatan, $idProdiDs, $tglMulai, $tglSelesai);
+                if (!$stmtRj->execute()) {
+                    throw new Exception($stmtRj->error);
+                }
+                $stmtRj->close();
+
+                $conn->commit();
                 header("Location: data_master.php?tab=prodi&ok=1");
                 exit;
+            } catch (Throwable $e) {
+                $conn->rollback();
+                error_log("Gagal simpan dosen & prodi: " . $e->getMessage());
+                $errorMsg = "Gagal menyimpan data dosen. Pastikan NIP atau NIDN belum terdaftar.";
             }
-            error_log("Gagal insert dosen: " . $stmt->error);
-            $errorMsg = "Gagal menyimpan data dosen. Pastikan NIP atau NIDN belum terdaftar.";
-            $stmt->close();
         }
     }
     $tab = 'prodi';
@@ -142,13 +218,47 @@ $stmtKat = $conn->prepare("SELECT id_kategori, nama_kategori FROM kategori ORDER
 if ($stmtKat) {
     $stmtKat->execute();
     $resKat = $stmtKat->get_result();
-    if ($resKat) {
+    if ($resKat instanceof mysqli_result) {
         while ($rk = $resKat->fetch_assoc()) {
             $daftarKategori[] = $rk;
         }
     }
     $stmtKat->close();
 }
+
+// Ambil daftar program studi & jabatan struktural untuk modal Tambah Dosen
+$daftarProdiModal = [];
+$stmtPrModal = $conn->prepare("
+    SELECT p.id_prodi, p.kode_prodi, p.nama_prodi, j.kode_jenjang
+    FROM program_studi p
+    LEFT JOIN jenjang_studi j ON p.id_jenjang = j.id_jenjang
+    ORDER BY p.id_prodi ASC
+");
+if ($stmtPrModal) {
+    $stmtPrModal->execute();
+    $resPrModal = $stmtPrModal->get_result();
+    if ($resPrModal instanceof mysqli_result) {
+        while ($rpm = $resPrModal->fetch_assoc()) {
+            $daftarProdiModal[] = $rpm;
+        }
+    }
+    $stmtPrModal->close();
+}
+
+$daftarJabatanModal = [];
+$stmtJbModal = $conn->prepare("SELECT id_jabatan, nama_jabatan FROM jabatan_struktural ORDER BY id_jabatan ASC");
+if ($stmtJbModal) {
+    $stmtJbModal->execute();
+    $resJbModal = $stmtJbModal->get_result();
+    if ($resJbModal instanceof mysqli_result) {
+        while ($rjm = $resJbModal->fetch_assoc()) {
+            $daftarJabatanModal[] = $rjm;
+        }
+    }
+    $stmtJbModal->close();
+}
+
+$defaultProdiDosen = $idProdiStaf ?? 1;
 
 require_once '../includes/sidebar_admin.php';
 ?>
@@ -168,7 +278,9 @@ require_once '../includes/sidebar_admin.php';
 </div>
 
 <?php if ($errorMsg !== ''): ?>
-    <div class="alert alert-danger py-2 small"><?= htmlspecialchars($errorMsg) ?></div>
+    <div class="alert alert-danger py-2 small"><?= htmlspecialchars($errorMsg, ENT_QUOTES, 'UTF-8') ?></div>
+<?php elseif ($infoMsg !== ''): ?>
+    <div class="alert alert-info py-2 small"><?= htmlspecialchars($infoMsg, ENT_QUOTES, 'UTF-8') ?></div>
 <?php elseif (isset($_GET['ok'])): ?>
     <div class="alert alert-success py-2 small">Perubahan data master berhasil disimpan ke database.</div>
 <?php endif; ?>
@@ -193,7 +305,7 @@ require_once '../includes/sidebar_admin.php';
         if ($stmtJs) {
             $stmtJs->execute();
             $resJs = $stmtJs->get_result();
-            if ($resJs) {
+            if ($resJs instanceof mysqli_result) {
                 while ($r = $resJs->fetch_assoc()) {
                     $rowsJs[] = $r;
                 }
@@ -220,9 +332,9 @@ require_once '../includes/sidebar_admin.php';
                     $isAktif = (int) ($r['is_active'] ?? 0) === 1;
                 ?>
                 <tr>
-                    <td class="fw-semibold text-muted"><?= htmlspecialchars($r['kode_surat']) ?></td>
-                    <td class="fw-semibold"><?= htmlspecialchars($r['nama_surat']) ?></td>
-                    <td><?= htmlspecialchars($lingkup) ?></td>
+                    <td class="fw-semibold text-muted"><?= htmlspecialchars((string) $r['kode_surat'], ENT_QUOTES, 'UTF-8') ?></td>
+                    <td class="fw-semibold"><?= htmlspecialchars((string) $r['nama_surat'], ENT_QUOTES, 'UTF-8') ?></td>
+                    <td><?= htmlspecialchars((string) $lingkup, ENT_QUOTES, 'UTF-8') ?></td>
                     <td><?= (int) $r['estimasi_hari'] ?> hari</td>
                     <td>
                         <form method="POST" class="m-0 d-inline">
@@ -248,7 +360,7 @@ require_once '../includes/sidebar_admin.php';
         if ($stmtPd) {
             $stmtPd->execute();
             $resPd = $stmtPd->get_result();
-            if ($resPd) {
+            if ($resPd instanceof mysqli_result) {
                 while ($r = $resPd->fetch_assoc()) {
                     $rowsPd[] = $r;
                 }
@@ -272,8 +384,8 @@ require_once '../includes/sidebar_admin.php';
                 <?php else: $no = 1; foreach ($rowsPd as $r): ?>
                 <tr>
                     <td class="text-muted"><?= $no++ ?></td>
-                    <td class="fw-semibold"><?= htmlspecialchars($r['nama_syarat']) ?></td>
-                    <td><span class="badge bg-light text-dark border"><?= htmlspecialchars(strtoupper((string) ($r['format_file'] ?? 'PDF'))) ?></span></td>
+                    <td class="fw-semibold"><?= htmlspecialchars((string) $r['nama_syarat'], ENT_QUOTES, 'UTF-8') ?></td>
+                    <td><span class="badge bg-light text-dark border"><?= htmlspecialchars(strtoupper((string) ($r['format_file'] ?? 'PDF')), ENT_QUOTES, 'UTF-8') ?></span></td>
                     <td><?= (int) ($r['max_size_mb'] ?? 5) ?> MB</td>
                 </tr>
                 <?php endforeach; endif; ?>
@@ -287,7 +399,7 @@ require_once '../includes/sidebar_admin.php';
         if ($stmtSp) {
             $stmtSp->execute();
             $resSp = $stmtSp->get_result();
-            if ($resSp) {
+            if ($resSp instanceof mysqli_result) {
                 while ($r = $resSp->fetch_assoc()) {
                     $rowsSp[] = $r;
                 }
@@ -304,8 +416,8 @@ require_once '../includes/sidebar_admin.php';
             <?php else: foreach ($rowsSp as $r): ?>
             <tr>
                 <td>Langkah <?= (int) $r['urutan'] ?></td>
-                <td class="fw-semibold text-muted"><?= htmlspecialchars($r['kode_status']) ?></td>
-                <td class="fw-semibold"><?= htmlspecialchars($r['nama_status']) ?></td>
+                <td class="fw-semibold text-muted"><?= htmlspecialchars((string) $r['kode_status'], ENT_QUOTES, 'UTF-8') ?></td>
+                <td class="fw-semibold"><?= htmlspecialchars((string) $r['nama_status'], ENT_QUOTES, 'UTF-8') ?></td>
             </tr>
             <?php endforeach; endif; ?>
         </tbody>
@@ -322,7 +434,7 @@ require_once '../includes/sidebar_admin.php';
         if ($stmtPr) {
             $stmtPr->execute();
             $resPr = $stmtPr->get_result();
-            if ($resPr) {
+            if ($resPr instanceof mysqli_result) {
                 while ($r = $resPr->fetch_assoc()) {
                     $rowsPr[] = $r;
                 }
@@ -331,11 +443,18 @@ require_once '../includes/sidebar_admin.php';
         }
 
         $rowsDs = [];
-        $stmtDs = $conn->prepare("SELECT * FROM dosen ORDER BY nama_dosen ASC");
+        $stmtDs = $conn->prepare("
+            SELECT d.*, js.nama_jabatan, p.kode_prodi, rj.status_aktif
+            FROM dosen d
+            LEFT JOIN riwayat_jabatan_dosen rj ON d.nip_dosen = rj.nip_dosen AND rj.status_aktif = 1
+            LEFT JOIN jabatan_struktural js ON rj.id_jabatan = js.id_jabatan
+            LEFT JOIN program_studi p ON rj.id_prodi = p.id_prodi
+            ORDER BY d.nama_dosen ASC
+        ");
         if ($stmtDs) {
             $stmtDs->execute();
             $resDs = $stmtDs->get_result();
-            if ($resDs) {
+            if ($resDs instanceof mysqli_result) {
                 while ($d = $resDs->fetch_assoc()) {
                     $rowsDs[] = $d;
                 }
@@ -351,9 +470,9 @@ require_once '../includes/sidebar_admin.php';
                 <tr><td colspan="3" class="text-center py-3 text-muted">Belum ada data program studi.</td></tr>
             <?php else: foreach ($rowsPr as $r): ?>
             <tr>
-                <td class="fw-bold"><?= htmlspecialchars($r['kode_prodi']) ?></td>
-                <td><?= htmlspecialchars($r['nama_jenjang'] ?? '-') ?></td>
-                <td><?= htmlspecialchars($r['nama_prodi']) ?></td>
+                <td class="fw-bold"><?= htmlspecialchars((string) $r['kode_prodi'], ENT_QUOTES, 'UTF-8') ?></td>
+                <td><?= htmlspecialchars((string) ($r['nama_jenjang'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></td>
+                <td><?= htmlspecialchars((string) $r['nama_prodi'], ENT_QUOTES, 'UTF-8') ?></td>
             </tr>
             <?php endforeach; endif; ?>
         </tbody>
@@ -367,17 +486,23 @@ require_once '../includes/sidebar_admin.php';
                 <th>NIDN</th>
                 <th>Nama Dosen</th>
                 <th>Gelar</th>
+                <th>Jabatan &amp; Prodi Aktif</th>
             </tr>
         </thead>
         <tbody>
             <?php if (empty($rowsDs)): ?>
-                <tr><td colspan="4" class="text-center py-3 text-muted">Belum ada data dosen.</td></tr>
-            <?php else: foreach ($rowsDs as $d): ?>
+                <tr><td colspan="5" class="text-center py-3 text-muted">Belum ada data dosen.</td></tr>
+            <?php else: foreach ($rowsDs as $d):
+                $jabInfo = !empty($d['nama_jabatan'])
+                    ? $d['nama_jabatan'] . (!empty($d['kode_prodi']) ? ' (' . $d['kode_prodi'] . ')' : '')
+                    : (!empty($d['kode_prodi']) ? 'Dosen (' . $d['kode_prodi'] . ')' : '-');
+            ?>
             <tr>
-                <td class="fw-semibold text-muted"><?= htmlspecialchars($d['nip_dosen']) ?></td>
-                <td class="text-muted"><?= htmlspecialchars($d['nidn']) ?></td>
-                <td class="fw-semibold"><?= htmlspecialchars($d['nama_dosen']) ?></td>
-                <td class="text-muted"><?= htmlspecialchars($d['gelar'] ?? '-') ?></td>
+                <td class="fw-semibold text-muted"><?= htmlspecialchars((string) $d['nip_dosen'], ENT_QUOTES, 'UTF-8') ?></td>
+                <td class="text-muted"><?= htmlspecialchars((string) $d['nidn'], ENT_QUOTES, 'UTF-8') ?></td>
+                <td class="fw-semibold"><?= htmlspecialchars((string) $d['nama_dosen'], ENT_QUOTES, 'UTF-8') ?></td>
+                <td class="text-muted"><?= htmlspecialchars((string) ($d['gelar'] ?? '-'), ENT_QUOTES, 'UTF-8') ?></td>
+                <td><?= htmlspecialchars((string) $jabInfo, ENT_QUOTES, 'UTF-8') ?></td>
             </tr>
             <?php endforeach; endif; ?>
         </tbody>
@@ -390,7 +515,7 @@ require_once '../includes/sidebar_admin.php';
             if ($stmtHl) {
                 $stmtHl->execute();
                 $resHl = $stmtHl->get_result();
-                if ($resHl) {
+                if ($resHl instanceof mysqli_result) {
                     while ($r = $resHl->fetch_assoc()) {
                         $rowsHl[] = $r;
                     }
@@ -402,13 +527,13 @@ require_once '../includes/sidebar_admin.php';
                 $cols = array_keys($rowsHl[0]);
                 echo '<table class="table align-middle mb-0 small"><thead class="table-light text-muted"><tr>';
                 foreach ($cols as $col) {
-                    echo '<th>' . htmlspecialchars(ucwords(str_replace('_', ' ', (string) $col))) . '</th>';
+                    echo '<th>' . htmlspecialchars(ucwords(str_replace('_', ' ', (string) $col)), ENT_QUOTES, 'UTF-8') . '</th>';
                 }
                 echo '</tr></thead><tbody>';
                 foreach ($rowsHl as $r) {
                     echo '<tr>';
                     foreach ($r as $val) {
-                        echo '<td>' . htmlspecialchars((string) $val) . '</td>';
+                        echo '<td>' . htmlspecialchars((string) $val, ENT_QUOTES, 'UTF-8') . '</td>';
                     }
                     echo '</tr>';
                 }
@@ -441,7 +566,7 @@ require_once '../includes/sidebar_admin.php';
                     <select name="id_kategori" class="form-select form-select-sm" required>
                         <option value="">-- Pilih Kategori --</option>
                         <?php foreach ($daftarKategori as $kat): ?>
-                            <option value="<?= (int) $kat['id_kategori'] ?>"><?= htmlspecialchars($kat['nama_kategori']) ?></option>
+                            <option value="<?= (int) $kat['id_kategori'] ?>"><?= htmlspecialchars((string) $kat['nama_kategori'], ENT_QUOTES, 'UTF-8') ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -498,7 +623,7 @@ require_once '../includes/sidebar_admin.php';
             <div class="modal-header"><h6 class="modal-title fw-bold">Tambah Dosen Baru</h6><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
             <div class="modal-body small">
                 <div class="mb-2">
-                    <label class="form-label fw-semibold">NIP Dosen</label>
+                    <label class="form-label fw-semibold">NIP Dosen (harus sama dengan username di akun users)</label>
                     <input type="text" name="nip_dosen" class="form-control form-control-sm" placeholder="Contoh: 198504122010121004" required>
                 </div>
                 <div class="mb-2">
@@ -513,6 +638,29 @@ require_once '../includes/sidebar_admin.php';
                     <label class="form-label fw-semibold">Gelar (opsional)</label>
                     <input type="text" name="gelar" class="form-control form-control-sm" placeholder="Contoh: Dr., M.Kom.">
                 </div>
+                <div class="mb-2">
+                    <label class="form-label fw-semibold">Program Studi</label>
+                    <select name="id_prodi" class="form-select form-select-sm" required>
+                        <?php foreach ($daftarProdiModal as $prm):
+                            $pid = (int) $prm['id_prodi'];
+                            $lblPr = htmlspecialchars((string) $prm['kode_prodi'], ENT_QUOTES, 'UTF-8') . ' - ' . htmlspecialchars((string) $prm['nama_prodi'], ENT_QUOTES, 'UTF-8');
+                        ?>
+                            <option value="<?= $pid ?>" <?= $defaultProdiDosen === $pid ? 'selected' : '' ?>><?= $lblPr ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <?php if (!empty($daftarJabatanModal)): ?>
+                <div class="mb-2">
+                    <label class="form-label fw-semibold">Jabatan Struktural</label>
+                    <select name="id_jabatan" class="form-select form-select-sm">
+                        <?php foreach ($daftarJabatanModal as $jbm):
+                            $jid = (int) $jbm['id_jabatan'];
+                        ?>
+                            <option value="<?= $jid ?>" <?= $jid === 1 ? 'selected' : '' ?>><?= htmlspecialchars((string) $jbm['nama_jabatan'], ENT_QUOTES, 'UTF-8') ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <?php endif; ?>
             </div>
             <div class="modal-footer"><button type="submit" name="tambah_dosen" class="btn btn-teal btn-sm">Simpan Dosen</button></div>
         </form>

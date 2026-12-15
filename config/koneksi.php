@@ -8,21 +8,45 @@ $user = "root";
 $pass = "";
 $db   = "db_informasi_administrasi";
 
-$conn = mysqli_connect($host, $user, $pass, $db);
+$conn = @mysqli_connect($host, $user, $pass, $db);
 if (!$conn) {
-    die("Koneksi database gagal: " . mysqli_connect_error());
-}
-mysqli_set_charset($conn, "utf8mb4");
-
-// Helper format tanggal Indonesia
-function tgl_indo($datetime) {
-    if (!$datetime) return '-';
-    $bulan = [1=>'Jan','Feb','Mar','Apr','Mei','Jun','Jul','Agu','Sep','Okt','Nov','Des'];
-    $ts = strtotime($datetime);
-    return date('d', $ts) . ' ' . $bulan[(int)date('n', $ts)] . ' ' . date('Y', $ts);
+    error_log("Koneksi database gagal: " . mysqli_connect_error());
+    die("Koneksi database gagal. Silakan hubungi administrator.");
 }
 
-function waktu_indo($datetime) {
-    if (!$datetime) return '-';
-    return tgl_indo($datetime) . ', ' . date('H:i', strtotime($datetime)) . ' WIB';
+if (!mysqli_set_charset($conn, "utf8mb4")) {
+    error_log("Gagal mengatur charset utf8mb4: " . mysqli_error($conn));
+}
+
+if (!function_exists('tgl_indo')) {
+    function tgl_indo(?string $datetime): string
+    {
+        if (empty($datetime)) {
+            return '-';
+        }
+        $ts = strtotime($datetime);
+        if ($ts === false) {
+            return (string) $datetime;
+        }
+        $bulan = [
+            1 => 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+            'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
+        ];
+        $bln = (int) date('n', $ts);
+        return date('d', $ts) . ' ' . ($bulan[$bln] ?? date('M', $ts)) . ' ' . date('Y', $ts);
+    }
+}
+
+if (!function_exists('waktu_indo')) {
+    function waktu_indo(?string $datetime): string
+    {
+        if (empty($datetime)) {
+            return '-';
+        }
+        $ts = strtotime($datetime);
+        if ($ts === false) {
+            return (string) $datetime;
+        }
+        return tgl_indo($datetime) . ', ' . date('H:i', $ts) . ' WIB';
+    }
 }

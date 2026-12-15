@@ -5,6 +5,18 @@ if (session_status() === PHP_SESSION_NONE) {
 
 require_once 'config/koneksi.php';
 
+// Isi URL Google Form setelah form selesai dibuat (kosongkan jika belum tersedia)
+$googleFormSurveiUrl = ''; // Contoh: 'https://docs.google.com/forms/d/e/.../viewform'
+
+$safeGoogleFormUrl = '';
+if ($googleFormSurveiUrl !== '') {
+    $trimmedFormUrl = trim($googleFormSurveiUrl);
+    $scheme = strtolower((string) parse_url($trimmedFormUrl, PHP_URL_SCHEME));
+    if (in_array($scheme, ['https', 'http'], true) && filter_var($trimmedFormUrl, FILTER_VALIDATE_URL)) {
+        $safeGoogleFormUrl = $trimmedFormUrl;
+    }
+}
+
 if (!function_exists('tgl_indo')) {
     function tgl_indo(?string $tanggal): string
     {
@@ -40,7 +52,9 @@ if (!function_exists('waktu_indo')) {
 
 function table_exists_index(mysqli $conn, string $tableName): bool
 {
-    $stmt = $conn->prepare("SHOW TABLES LIKE ?");
+    $stmt = $conn->prepare(
+        "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ? LIMIT 1"
+    );
     if (!$stmt) {
         return false;
     }
@@ -323,7 +337,7 @@ if (table_exists_index($conn, 'faq_layanan')) {
 
         <div>
             <?php if ($isLoggedIn): ?>
-                <a href="<?= htmlspecialchars($dashboardUrl) ?>" class="btn-teal">Buka Dashboard</a>
+                <a href="<?= htmlspecialchars($dashboardUrl, ENT_QUOTES, 'UTF-8') ?>" class="btn-teal">Buka Dashboard</a>
             <?php else: ?>
                 <a href="login.php" class="btn-teal">Masuk</a>
             <?php endif; ?>
@@ -344,7 +358,7 @@ if (table_exists_index($conn, 'faq_layanan')) {
                     Layanan pengajuan, verifikasi berkas, hingga penerbitan surat resmi Program Studi secara daring dan terpantau.
                 </p>
                 <div class="d-flex flex-wrap gap-3">
-                    <a href="<?= htmlspecialchars($dashboardUrl) ?>" class="btn-orange">
+                    <a href="<?= htmlspecialchars($dashboardUrl, ENT_QUOTES, 'UTF-8') ?>" class="btn-orange">
                         Ajukan surat <i class="bi bi-arrow-right"></i>
                     </a>
                     <button type="button" class="btn btn-outline-secondary btn-outline-hero" data-bs-toggle="modal" data-bs-target="#modalSyarat">
@@ -370,8 +384,8 @@ if (table_exists_index($conn, 'faq_layanan')) {
             ?>
             <div class="col">
                 <div class="service-card" data-bs-toggle="modal" data-bs-target="#modalSyarat">
-                    <div class="service-icon"><i class="bi <?= htmlspecialchars($card['icon']) ?>"></i></div>
-                    <div class="fw-bold small mb-1"><?= htmlspecialchars($card['judul']) ?></div>
+                    <div class="service-icon"><i class="bi <?= htmlspecialchars($card['icon'], ENT_QUOTES, 'UTF-8') ?>"></i></div>
+                    <div class="fw-bold small mb-1"><?= htmlspecialchars($card['judul'], ENT_QUOTES, 'UTF-8') ?></div>
                     <div class="text-muted" style="font-size:12px;"><?= $jumlahSurat ?> jenis surat</div>
                 </div>
             </div>
@@ -383,7 +397,7 @@ if (table_exists_index($conn, 'faq_layanan')) {
                 <div class="info-box">
                     <div class="d-flex justify-content-between align-items-center mb-3">
                         <h5 class="fw-bold mb-0"><i class="bi bi-megaphone me-2" style="color:#147D7B;"></i>Pengumuman</h5>
-                        <a href="<?= htmlspecialchars($dashboardUrl) ?>" class="small fw-semibold text-decoration-none" style="color:#147D7B;">Lihat semua</a>
+                        <a href="<?= htmlspecialchars($dashboardUrl, ENT_QUOTES, 'UTF-8') ?>" class="small fw-semibold text-decoration-none" style="color:#147D7B;">Lihat semua</a>
                     </div>
 
                     <?php if (!empty($pengumuman_list)): ?>
@@ -391,10 +405,10 @@ if (table_exists_index($conn, 'faq_layanan')) {
                             <?php $tglTayang = $pg['tanggal_tayang'] ?? ''; ?>
                             <div class="<?= $idx < count($pengumuman_list) - 1 ? 'border-bottom pb-3 mb-3' : '' ?>">
                                 <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
-                                    <div class="fw-bold small"><?= htmlspecialchars($pg['judul']) ?></div>
-                                    <span class="text-muted text-nowrap" style="font-size:11.5px;"><?= htmlspecialchars(tgl_indo($tglTayang)) ?></span>
+                                    <div class="fw-bold small"><?= htmlspecialchars($pg['judul'], ENT_QUOTES, 'UTF-8') ?></div>
+                                    <span class="text-muted text-nowrap" style="font-size:11.5px;"><?= htmlspecialchars(tgl_indo($tglTayang), ENT_QUOTES, 'UTF-8') ?></span>
                                 </div>
-                                <div class="text-muted small"><?= htmlspecialchars($pg['isi_pengumuman']) ?></div>
+                                <div class="text-muted small"><?= htmlspecialchars($pg['isi_pengumuman'], ENT_QUOTES, 'UTF-8') ?></div>
                             </div>
                         <?php endforeach; ?>
                     <?php else: ?>
@@ -448,12 +462,12 @@ if (table_exists_index($conn, 'faq_layanan')) {
                 <div class="accordion-item">
                     <h2 class="accordion-header">
                         <button class="accordion-button collapsed fw-semibold small px-0" type="button" data-bs-toggle="collapse" data-bs-target="#faqItem<?= $i ?>">
-                            <?= htmlspecialchars($fq['pertanyaan']) ?>
+                            <?= htmlspecialchars($fq['pertanyaan'], ENT_QUOTES, 'UTF-8') ?>
                         </button>
                     </h2>
                     <div id="faqItem<?= $i ?>" class="accordion-collapse collapse" data-bs-parent="#accordionFaq">
                         <div class="accordion-body px-0 pt-1 text-muted small">
-                            <?= htmlspecialchars($fq['jawaban']) ?>
+                            <?= htmlspecialchars($fq['jawaban'], ENT_QUOTES, 'UTF-8') ?>
                         </div>
                     </div>
                 </div>
@@ -467,9 +481,18 @@ if (table_exists_index($conn, 'faq_layanan')) {
 <footer class="footer-bar">
     <div class="container d-flex flex-wrap justify-content-between align-items-center gap-2">
         <div>&copy; 2026 Layanan Surat Prodi &bull; Program Studi Pendidikan Ilmu Komputer</div>
-        <div class="d-flex gap-4">
+        <div class="d-flex flex-wrap align-items-center gap-4">
             <a href="#layanan" class="text-decoration-none text-muted">Panduan pengguna</a>
             <a href="#faq" class="text-decoration-none text-muted">FAQ</a>
+            <?php if ($safeGoogleFormUrl !== ''): ?>
+                <a href="<?= htmlspecialchars($safeGoogleFormUrl, ENT_QUOTES, 'UTF-8') ?>"
+                   target="_blank"
+                   rel="noopener noreferrer"
+                   class="text-decoration-none fw-semibold"
+                   style="color:#147D7B;">
+                    Survei layanan
+                </a>
+            <?php endif; ?>
             <span class="text-muted">Kontak tata usaha: 022-2013163</span>
         </div>
     </div>
@@ -496,10 +519,10 @@ if (table_exists_index($conn, 'faq_layanan')) {
                         <tbody>
                             <?php foreach ($daftar_jenis as $dj): ?>
                             <tr>
-                                <td class="fw-semibold text-muted"><?= htmlspecialchars($dj['kode_surat']) ?></td>
-                                <td class="fw-semibold"><?= htmlspecialchars($dj['nama_surat']) ?></td>
+                                <td class="fw-semibold text-muted"><?= htmlspecialchars($dj['kode_surat'], ENT_QUOTES, 'UTF-8') ?></td>
+                                <td class="fw-semibold"><?= htmlspecialchars($dj['nama_surat'], ENT_QUOTES, 'UTF-8') ?></td>
                                 <td><?= (int) $dj['estimasi_hari'] ?> hari kerja</td>
-                                <td><a href="<?= htmlspecialchars($dashboardUrl) ?>" class="btn btn-teal btn-sm py-1 px-3">Ajukan</a></td>
+                                <td><a href="<?= htmlspecialchars($dashboardUrl, ENT_QUOTES, 'UTF-8') ?>" class="btn btn-teal btn-sm py-1 px-3">Ajukan</a></td>
                             </tr>
                             <?php endforeach; ?>
                         </tbody>
@@ -513,3 +536,6 @@ if (table_exists_index($conn, 'faq_layanan')) {
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>
+```[cite: 3, 4]
+
+Silakan simpan, muat ulang halaman di browser, lalu lanjutkan proses *commit* dan *push* ke GitHub bila sudah aman[cite: 4].

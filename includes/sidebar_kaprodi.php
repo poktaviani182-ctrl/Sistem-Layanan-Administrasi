@@ -1,14 +1,12 @@
 <?php
-// Proses Logout langsung kembali ke index.php
-if (isset($_GET['aksi']) && $_GET['aksi'] === 'logout') {
-    $_SESSION = [];
-    session_unset();
-    session_destroy();
-    header("Location: ../index.php");
-    exit;
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
 }
 
-$current_page = basename($_SERVER['PHP_SELF']);
+$current_page = basename((string) ($_SERVER['PHP_SELF'] ?? ''));
+$kaprodiNama = (string) ($kaprodi['nama_dosen'] ?? 'Ketua Program Studi');
+$kaprodiKodeProdi = (string) ($kaprodi['kode_prodi'] ?? '');
+$waitCount = (int) ($wait_count ?? 0);
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -182,7 +180,6 @@ $current_page = basename($_SERVER['PHP_SELF']);
         .urg-sangat { background: #FEE2E2; color: #B91C1C; }
         .urg-mendesak { background: #FEF3C7; color: #B45309; }
         .urg-normal { background: #F1F5F9; color: #475569; }
-        /* Kop Surat Pratinjau */
         .letter-paper {
             background: #fff;
             border: 1px solid #E2E8F0;
@@ -212,20 +209,20 @@ $current_page = basename($_SERVER['PHP_SELF']);
 
             <ul class="nav-menu">
                 <li>
-                    <a href="persetujuan.php" class="<?= $current_page == 'persetujuan.php' ? 'active' : '' ?>">
+                    <a href="persetujuan.php" class="<?= $current_page === 'persetujuan.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-person-check"></i> Persetujuan</span>
-                        <?php if ($wait_count > 0): ?>
-                            <span class="badge-count"><?= $wait_count ?></span>
+                        <?php if ($waitCount > 0): ?>
+                            <span class="badge-count"><?= $waitCount ?></span>
                         <?php endif; ?>
                     </a>
                 </li>
                 <li>
-                    <a href="riwayat_persetujuan.php" class="<?= $current_page == 'riwayat_persetujuan.php' ? 'active' : '' ?>">
+                    <a href="riwayat_persetujuan.php" class="<?= $current_page === 'riwayat_persetujuan.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-clock-history"></i> Riwayat persetujuan</span>
                     </a>
                 </li>
                 <li>
-                    <a href="rekap_pengajuan.php" class="<?= $current_page == 'rekap_pengajuan.php' ? 'active' : '' ?>">
+                    <a href="rekap_pengajuan.php" class="<?= $current_page === 'rekap_pengajuan.php' ? 'active' : '' ?>">
                         <span class="nav-left"><i class="bi bi-file-earmark-bar-graph"></i> Rekap pengajuan</span>
                     </a>
                 </li>
@@ -234,12 +231,14 @@ $current_page = basename($_SERVER['PHP_SELF']);
 
         <div class="sidebar-footer">
             <div>
-                <div class="user-mini-name"><?= htmlspecialchars($kaprodi['nama_dosen']) ?></div>
-                <div class="user-mini-role">Ketua Program Studi <?= htmlspecialchars($kaprodi['kode_prodi']) ?></div>
+                <div class="user-mini-name"><?= htmlspecialchars($kaprodiNama, ENT_QUOTES, 'UTF-8') ?></div>
+                <div class="user-mini-role">Ketua Program Studi <?= htmlspecialchars($kaprodiKodeProdi, ENT_QUOTES, 'UTF-8') ?></div>
             </div>
-            <a href="?aksi=logout" class="text-white-50 text-decoration-none" title="Keluar">
-                <i class="bi bi-box-arrow-right fs-5"></i>
-            </a>
+            <form method="POST" action="../logout.php" class="m-0">
+                <button type="submit" class="btn btn-link text-white-50 text-decoration-none p-0" title="Keluar">
+                    <i class="bi bi-box-arrow-right fs-5"></i>
+                </button>
+            </form>
         </div>
     </aside>
 

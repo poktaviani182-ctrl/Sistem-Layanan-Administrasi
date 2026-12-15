@@ -1,93 +1,278 @@
 <?php
 require_once '../includes/auth_mahasiswa.php';
 
-// Ambil semua jenis surat aktif & instansi mitra
-$q_jenis = mysqli_query($conn, "SELECT * FROM jenis_surat WHERE is_active = 1 ORDER BY nama_surat ASC");
+$idUserMhs  = (int) ($id_user ?? ($_SESSION['id_user'] ?? 0));
+$nimMhs     = (string) ($nim ?? ($_SESSION['username'] ?? ''));
+
+$errorMsg = '';
+
+function ajukan_validate_file(string $tmpPath, string $ext, int $fileSize, int $maxMb, string $allowedFormatCsv): bool
+{
+    if ($fileSize <= 0 || $fileSize > ($maxMb * 1024 * 1024)) {
+        return false;
+    }
+
+    $allowedExts = array_filter(array_map(
+        fn($x) => strtolower(trim((string) $x)),
+        explode(',', $allowedFormatCsv)
+    ));
+    if (empty($allowedExts)) {
+        $allowedExts = ['pdf', 'jpg', 'jpeg', 'png', 'docx'];
+    }
+    if (!in_array($ext, $allowedExts, true)) {
+        return false;
+    }
+
+    if (!is_file($tmpPath) || !function_exists('finfo_open')) {
+        return true;
+    }
+    $finfo = finfo_open(FILEINFO_MIME_TYPE);
+    if (!$finfo) {
+        return true;
+    }
+    $mime = strtolower((string) finfo_file($finfo, $tmpPath));
+    finfo_close($finfo);
+
+    $mimeMap = [
+        'pdf'  => ['application/pdf'],
+        'jpg'  => ['image/jpeg'],
+        'jpeg' => ['image/jpeg'],
+        'png'  => ['image/png'],
+        'doc'  => ['application/msword', 'application/x-ole-storage', 'application/octet-stream'],
+        'docx' => [
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'application/zip',
+            'application/octet-stream',
+        ],
+    ];
+
+    if (!isset($mimeMap[$ext])) {
+        return false;
+    }
+    return in_array($mime, $mimeMap[$ext], true);
+}
+
+// Ambil semua jenis surat aktif
 $jenis_list = [];
-while ($r = mysqli_fetch_assoc($q_jenis)) $jenis_list[] = $r;
+$stmtJenis = $conn->prepare("SELECT * FROM jenis_surat WHERE is_active = 1 ORDER BY nama_surat ASC");
+if ($stmtJenis) {
+    $stmtJenis->execute();
+    $resJenis = $stmtJenis->get_result();
+    if ($resJenis instanceof mysqli_result) {
+        while ($r = $resJenis->fetch_assoc()) {
+            $jenis_list[] = $r;
+        }
+    }
+    $stmtJenis->close();
+}
 
-$q_instansi = mysqli_query($conn, "SELECT * FROM instansi_mitra ORDER BY nama_instansi ASC");
+// Ambil daftar instansi mitra
+$instansi_list = [];
+$stmtIns = $conn->prepare("SELECT id_instansi, nama_instansi FROM instansi_mitra ORDER BY nama_instansi ASC");
+if ($stmtIns) {
+    $stmtIns->execute();
+    $resIns = $stmtIns->get_result();
+    if ($resIns instanceof mysqli_result) {
+        while ($ins = $resIns->fetch_assoc()) {
+            $instansi_list[] = $ins;
+        }
+    }
+    $stmtIns->close();
+}
 
-// Ambil mapping syarat dokumen per jenis surat untuk ditampilkan dinamis via JS
-$q_syarat = mysqli_query($conn, "
+// Ambil mapping syarat dokumen per jenis surat
+$syarat_map = [];
+$stmtSyarat = $conn->prepare("
     SELECT a.id_jenis_surat, a.wajib, p.id_syarat, p.nama_syarat, p.format_file, p.max_size_mb
     FROM aturan_syarat_surat a
     JOIN persyaratan_dokumen p ON a.id_syarat = p.id_syarat
     ORDER BY a.wajib DESC, p.id_syarat ASC
 ");
-$syarat_map = [];
-while ($s = mysqli_fetch_assoc($q_syarat)) {
-    $syarat_map[$s['id_jenis_surat']][] = $s;
+if ($stmtSyarat) {
+    $stmtSyarat->execute();
+    $resSyarat = $stmtSyarat->get_result();
+    if ($resSyarat instanceof mysqli_result) {
+        while ($s = $resSyarat->fetch_assoc()) {
+            $syarat_map[(int) $s['id_jenis_surat']][] = $s;
+        }
+    }
+    $stmtSyarat->close();
 }
-
-$pesan_sukses = "";
-$pesan_error  = "";
 
 // Proses Simpan Pengajuan Surat Baru
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['kirim_pengajuan'])) {
-    $id_jenis_surat     = (int)$_POST['id_jenis_surat'];
-    $id_instansi        = !empty($_POST['id_instansi']) ? (int)$_POST['id_instansi'] : "NULL";
-    $nama_instansi_man  = !empty($_POST['nama_instansi_manual']) ? "'" . mysqli_real_escape_string($conn, $_POST['nama_instansi_manual']) . "'" : "NULL";
-    $tanggal_dibutuhkan = mysqli_real_escape_string($conn, $_POST['tanggal_dibutuhkan']);
-    $tingkat_urgensi    = mysqli_real_escape_string($conn, $_POST['tingkat_urgensi']);
-    $alasan_urgensi     = !empty($_POST['alasan_urgensi']) ? "'" . mysqli_real_escape_string($conn, $_POST['alasan_urgensi']) . "'" : "NULL";
+    $id_jenis_surat     = (int) ($_POST['id_jenis_surat'] ?? 0);
+    $id_instansi_raw    = (int) ($_POST['id_instansi'] ?? 0);
+    $id_instansi        = $id_instansi_raw > 0 ? $id_instansi_raw : null;
+    $nama_instansi_man  = trim((string) ($_POST['nama_instansi_manual'] ?? ''));
+    $nama_instansi_val  = $nama_instansi_man !== '' ? $nama_instansi_man : null;
+    $tanggal_dibutuhkan = trim((string) ($_POST['tanggal_dibutuhkan'] ?? ''));
+    $tingkat_urgensi    = in_array($_POST['tingkat_urgensi'] ?? '', ['Normal', 'Mendesak', 'Sangat Mendesak'], true)
+        ? $_POST['tingkat_urgensi']
+        : 'Normal';
+    $alasan_urgensi_raw = trim((string) ($_POST['alasan_urgensi'] ?? ''));
+    $alasan_urgensi     = ($tingkat_urgensi !== 'Normal' && $alasan_urgensi_raw !== '')
+        ? $alasan_urgensi_raw
+        : null;
+    $keperluan          = trim((string) ($_POST['keperluan'] ?? ''));
 
-    // Ambil tahun akademik aktif
-    $q_ta = mysqli_query($conn, "SELECT id_tahun_akademik FROM tahun_akademik WHERE status_aktif = 1 LIMIT 1");
-    $id_ta = (int)(mysqli_fetch_assoc($q_ta)['id_tahun_akademik'] ?? 5);
-
-    // Generate kode antrian otomatis: PRODI-YYYY-XXXX
-    $q_cnt = mysqli_query($conn, "SELECT COUNT(*) AS jml FROM pengajuan_surat");
-    $next_num = str_pad((int)mysqli_fetch_assoc($q_cnt)['jml'] + 1, 4, '0', STR_PAD_LEFT);
-    $kode_antrian = "PRODI-" . date('Y') . "-" . $next_num;
-
-    $sql_ins = "
-        INSERT INTO pengajuan_surat 
-        (nim, id_jenis_surat, id_tahun_akademik, id_instansi, id_status_terkini, kode_antrian, nama_instansi_manual, tanggal_ajuan, tanggal_dibutuhkan, tingkat_urgensi, alasan_urgensi)
-        VALUES 
-        ('$nim', $id_jenis_surat, $id_ta, $id_instansi, 1, '$kode_antrian', $nama_instansi_man, NOW(), '$tanggal_dibutuhkan', '$tingkat_urgensi', $alasan_urgensi)
-    ";
-
-    if (mysqli_query($conn, $sql_ins)) {
-        $id_pengajuan_baru = mysqli_insert_id($conn);
-
-        // Simpan detail isian tambahan (keperluan, judul, dll)
-        if (!empty($_POST['keperluan'])) {
-            $val = mysqli_real_escape_string($conn, $_POST['keperluan']);
-            mysqli_query($conn, "INSERT INTO detail_pengajuan (id_pengajuan, nama_key, label_isian, nilai_isian) VALUES ($id_pengajuan_baru, 'keperluan', 'Keperluan / Keterangan', '$val')");
+    if ($id_jenis_surat <= 0 || $tanggal_dibutuhkan === '' || $keperluan === '') {
+        $errorMsg = "Jenis surat, keperluan, dan tanggal dibutuhkan wajib diisi.";
+    } elseif ($tingkat_urgensi !== 'Normal' && $alasan_urgensi === null) {
+        $errorMsg = "Alasan urgensi wajib diisi untuk tingkat urgensi Mendesak atau Sangat Mendesak.";
+    } else {
+        $id_ta = 5;
+        $stmtTa = $conn->prepare("SELECT id_tahun_akademik FROM tahun_akademik WHERE status_aktif = 1 LIMIT 1");
+        if ($stmtTa) {
+            $stmtTa->execute();
+            $resTa = $stmtTa->get_result();
+            if ($resTa instanceof mysqli_result && ($rowTa = $resTa->fetch_assoc())) {
+                $id_ta = (int) ($rowTa['id_tahun_akademik'] ?? 5);
+            }
+            $stmtTa->close();
         }
 
-        // Upload file lampiran persyaratan
-        $upload_dir = "../uploads/syarat/";
-        if (!is_dir($upload_dir)) mkdir($upload_dir, 0777, true);
+        // Metadata syarat dokumen untuk validasi file
+        $syaratMeta = [];
+        foreach ($syarat_map[$id_jenis_surat] ?? [] as $sm) {
+            $syaratMeta[(int) $sm['id_syarat']] = $sm;
+        }
 
-        if (!empty($_FILES['dokumen']['name'])) {
-            foreach ($_FILES['dokumen']['name'] as $id_syarat => $filename) {
-                if ($_FILES['dokumen']['error'][$id_syarat] === UPLOAD_ERR_OK) {
-                    $ext = pathinfo($filename, PATHINFO_EXTENSION);
-                    $new_name = $nim . "_" . $id_pengajuan_baru . "_" . (int)$id_syarat . "." . $ext;
-                    $dest = $upload_dir . $new_name;
-                    if (move_uploaded_file($_FILES['dokumen']['tmp_name'][$id_syarat], $dest)) {
+        $upload_dir = "../uploads/syarat/";
+        if (!is_dir($upload_dir) && !mkdir($upload_dir, 0775, true) && !is_dir($upload_dir)) {
+            $errorMsg = "Gagal menyiapkan folder penyimpanan dokumen.";
+        } else {
+            $conn->begin_transaction();
+            try {
+                // Lock tabel / hitung id berikutnya agar kode antrian lebih aman dari bentrok
+                $nextNum = 1;
+                $stmtSeq = $conn->prepare("SELECT COALESCE(MAX(id_pengajuan), 0) + 1 AS next_id FROM pengajuan_surat FOR UPDATE");
+                if ($stmtSeq) {
+                    $stmtSeq->execute();
+                    $resSeq = $stmtSeq->get_result();
+                    if ($resSeq instanceof mysqli_result && ($rowSeq = $resSeq->fetch_assoc())) {
+                        $nextNum = (int) ($rowSeq['next_id'] ?? 1);
+                    }
+                    $stmtSeq->close();
+                }
+                $kode_antrian = "PRODI-" . date('Y') . "-" . str_pad((string) $nextNum, 4, '0', STR_PAD_LEFT);
+
+                $stmtIns = $conn->prepare("
+                    INSERT INTO pengajuan_surat
+                    (nim, id_jenis_surat, id_tahun_akademik, id_instansi, id_status_terkini, kode_antrian, nama_instansi_manual, tanggal_ajuan, tanggal_dibutuhkan, tingkat_urgensi, alasan_urgensi)
+                    VALUES (?, ?, ?, ?, 1, ?, ?, NOW(), ?, ?, ?)
+                ");
+                if (!$stmtIns) {
+                    throw new RuntimeException("Gagal menyiapkan insert pengajuan_surat.");
+                }
+                $stmtIns->bind_param(
+                    "siiisssss",
+                    $nimMhs,
+                    $id_jenis_surat,
+                    $id_ta,
+                    $id_instansi,
+                    $kode_antrian,
+                    $nama_instansi_val,
+                    $tanggal_dibutuhkan,
+                    $tingkat_urgensi,
+                    $alasan_urgensi
+                );
+                if (!$stmtIns->execute()) {
+                    throw new RuntimeException("Gagal menyimpan pengajuan_surat: " . $stmtIns->error);
+                }
+                $id_pengajuan_baru = (int) $conn->insert_id;
+                $stmtIns->close();
+
+                $namaKey   = 'keperluan';
+                $labelIsi  = 'Keperluan / Keterangan';
+                $stmtDet = $conn->prepare("
+                    INSERT INTO detail_pengajuan (id_pengajuan, nama_key, label_isian, nilai_isian)
+                    VALUES (?, ?, ?, ?)
+                ");
+                if (!$stmtDet) {
+                    throw new RuntimeException("Gagal menyiapkan detail_pengajuan.");
+                }
+                $stmtDet->bind_param("isss", $id_pengajuan_baru, $namaKey, $labelIsi, $keperluan);
+                if (!$stmtDet->execute()) {
+                    throw new RuntimeException("Gagal menyimpan detail_pengajuan: " . $stmtDet->error);
+                }
+                $stmtDet->close();
+
+                $movedFiles = [];
+                if (!empty($_FILES['dokumen']['name']) && is_array($_FILES['dokumen']['name'])) {
+                    $stmtLam = $conn->prepare("
+                        INSERT INTO lampiran_pengajuan (id_pengajuan, id_syarat, file_path, status_validasi)
+                        VALUES (?, ?, ?, 'Menunggu')
+                    ");
+                    if (!$stmtLam) {
+                        throw new RuntimeException("Gagal menyiapkan lampiran_pengajuan.");
+                    }
+
+                    foreach ($_FILES['dokumen']['name'] as $id_syarat_raw => $filename) {
+                        $id_syarat = (int) $id_syarat_raw;
+                        $errCode   = (int) ($_FILES['dokumen']['error'][$id_syarat_raw] ?? UPLOAD_ERR_NO_FILE);
+                        if ($errCode === UPLOAD_ERR_NO_FILE || (string) $filename === '') {
+                            continue;
+                        }
+                        if ($errCode !== UPLOAD_ERR_OK) {
+                            throw new RuntimeException("Gagal mengunggah salah satu berkas syarat.");
+                        }
+
+                        $tmpName  = (string) ($_FILES['dokumen']['tmp_name'][$id_syarat_raw] ?? '');
+                        $fileSize = (int) ($_FILES['dokumen']['size'][$id_syarat_raw] ?? 0);
+                        $ext      = strtolower(pathinfo((string) $filename, PATHINFO_EXTENSION));
+                        $meta     = $syaratMeta[$id_syarat] ?? null;
+                        $maxMb    = (int) ($meta['max_size_mb'] ?? 5);
+                        $fmtCsv   = (string) ($meta['format_file'] ?? 'pdf,jpg,jpeg,png,docx');
+
+                        if (!ajukan_validate_file($tmpName, $ext, $fileSize, $maxMb, $fmtCsv)) {
+                            throw new RuntimeException("Berkas lampiran tidak memenuhi format atau ukuran maksimum yang diizinkan.");
+                        }
+
+                        $new_name = $nimMhs . "_" . $id_pengajuan_baru . "_" . $id_syarat . "." . $ext;
+                        $dest     = $upload_dir . $new_name;
+                        if (!move_uploaded_file($tmpName, $dest)) {
+                            throw new RuntimeException("Gagal memindahkan berkas ke folder tujuan.");
+                        }
+                        $movedFiles[] = $dest;
+
                         $db_path = "uploads/syarat/" . $new_name;
-                        mysqli_query($conn, "
-                            INSERT INTO lampiran_pengajuan (id_pengajuan, id_syarat, file_path, status_validasi)
-                            VALUES ($id_pengajuan_baru, " . (int)$id_syarat . ", '$db_path', 'Menunggu')
-                        ");
+                        $stmtLam->bind_param("iis", $id_pengajuan_baru, $id_syarat, $db_path);
+                        if (!$stmtLam->execute()) {
+                            throw new RuntimeException("Gagal menyimpan lampiran_pengajuan: " . $stmtLam->error);
+                        }
+                    }
+                    $stmtLam->close();
+                }
+
+                $ketAwal = "Pengajuan dikirim mahasiswa";
+                $stmtRiw = $conn->prepare("
+                    INSERT INTO riwayat_status_pengajuan (id_pengajuan, id_status, id_user_aktor, keterangan, waktu_perubahan)
+                    VALUES (?, 1, ?, ?, NOW())
+                ");
+                if (!$stmtRiw) {
+                    throw new RuntimeException("Gagal menyiapkan riwayat_status_pengajuan.");
+                }
+                $stmtRiw->bind_param("iis", $id_pengajuan_baru, $idUserMhs, $ketAwal);
+                if (!$stmtRiw->execute()) {
+                    throw new RuntimeException("Gagal menyimpan riwayat_status_pengajuan: " . $stmtRiw->error);
+                }
+                $stmtRiw->close();
+
+                $conn->commit();
+                header("Location: riwayat_pengajuan.php?id=" . $id_pengajuan_baru . "&sukses=1");
+                exit;
+            } catch (Throwable $e) {
+                $conn->rollback();
+                foreach ($movedFiles ?? [] as $mf) {
+                    if (is_file($mf)) {
+                        @unlink($mf);
                     }
                 }
+                error_log("Gagal kirim pengajuan: " . $e->getMessage());
+                $errorMsg = "Gagal mengirim pengajuan. Periksa kelengkapan data dan format berkas unggahan.";
             }
         }
-
-        // Catat riwayat status awal
-        mysqli_query($conn, "
-            INSERT INTO riwayat_status_pengajuan (id_pengajuan, id_status, id_user_aktor, keterangan, waktu_perubahan)
-            VALUES ($id_pengajuan_baru, 1, $id_user, 'Pengajuan dikirim mahasiswa', NOW())
-        ");
-
-        header("Location: riwayat_pengajuan.php?id=$id_pengajuan_baru&sukses=1");
-        exit;
-    } else {
-        $pesan_error = "Gagal mengirim pengajuan: " . mysqli_error($conn);
     }
 }
 
@@ -99,11 +284,10 @@ require_once '../includes/sidebar_mahasiswa.php';
     <p class="text-muted small mb-0">Lengkapi dokumen persyaratan agar pengajuan dapat segera diverifikasi oleh staf prodi.</p>
 </div>
 
-<?php if ($pesan_error): ?>
-    <div class="alert alert-danger"><?= htmlspecialchars($pesan_error) ?></div>
+<?php if ($errorMsg !== ''): ?>
+    <div class="alert alert-danger py-2 small"><?= htmlspecialchars($errorMsg, ENT_QUOTES, 'UTF-8') ?></div>
 <?php endif; ?>
 
-<!-- Stepper 4 Tahap -->
 <div class="card-clean p-3 mb-4">
     <div class="stepper-box">
         <div class="step-item" id="st-ind-1">
@@ -127,35 +311,32 @@ require_once '../includes/sidebar_mahasiswa.php';
 
 <form method="POST" enctype="multipart/form-data" id="formAjukan">
     <div class="row g-4">
-        <!-- Kolom Kiri: Form & Upload Dokumen -->
         <div class="col-lg-8">
-            <!-- Step 1: Pilih Jenis Surat -->
             <div class="card-clean p-4 mb-3">
                 <h6 class="fw-bold mb-3">1. Pilih Jenis Surat</h6>
                 <select name="id_jenis_surat" id="selectJenisSurat" class="form-select" required onchange="updateFormSurat()">
                     <option value="">-- Pilih Jenis Surat Administrasi --</option>
                     <?php foreach ($jenis_list as $j): ?>
-                        <option value="<?= $j['id_jenis_surat'] ?>" 
-                                data-nama="<?= htmlspecialchars($j['nama_surat']) ?>"
-                                data-estimasi="<?= $j['estimasi_hari'] ?>"
-                                data-prodi="<?= $j['selesai_di_prodi'] ?>">
-                            <?= htmlspecialchars($j['nama_surat']) ?> (Estimasi <?= $j['estimasi_hari'] ?> hari kerja)
+                        <option value="<?= (int) $j['id_jenis_surat'] ?>"
+                                data-nama="<?= htmlspecialchars((string) $j['nama_surat'], ENT_QUOTES, 'UTF-8') ?>"
+                                data-estimasi="<?= (int) $j['estimasi_hari'] ?>"
+                                data-prodi="<?= (int) $j['selesai_di_prodi'] ?>">
+                            <?= htmlspecialchars((string) $j['nama_surat'], ENT_QUOTES, 'UTF-8') ?> (Estimasi <?= (int) $j['estimasi_hari'] ?> hari kerja)
                         </option>
                     <?php endforeach; ?>
                 </select>
             </div>
 
-            <!-- Step 2: Isi Data Pengajuan -->
             <div class="card-clean p-4 mb-3">
-                <h6 class="fw-bold mb-3">2. Data & Keperluan Surat</h6>
+                <h6 class="fw-bold mb-3">2. Data &amp; Keperluan Surat</h6>
                 <div class="row g-3">
                     <div class="col-md-6">
                         <label class="form-label small fw-semibold">Instansi Tujuan (Opsional)</label>
                         <select name="id_instansi" class="form-select">
                             <option value="">-- Pilih Instansi Mitra / Kosongkan --</option>
-                            <?php while ($ins = mysqli_fetch_assoc($q_instansi)): ?>
-                                <option value="<?= $ins['id_instansi'] ?>"><?= htmlspecialchars($ins['nama_instansi']) ?></option>
-                            <?php endwhile; ?>
+                            <?php foreach ($instansi_list as $ins): ?>
+                                <option value="<?= (int) $ins['id_instansi'] ?>"><?= htmlspecialchars((string) $ins['nama_instansi'], ENT_QUOTES, 'UTF-8') ?></option>
+                            <?php endforeach; ?>
                         </select>
                     </div>
                     <div class="col-md-6">
@@ -169,7 +350,6 @@ require_once '../includes/sidebar_mahasiswa.php';
                 </div>
             </div>
 
-            <!-- Step 3: Unggah Dokumen Persyaratan -->
             <div class="card-clean p-4">
                 <h6 class="fw-bold mb-3">3. Unggah Dokumen Persyaratan</h6>
                 <div id="containerDokumen">
@@ -178,7 +358,6 @@ require_once '../includes/sidebar_mahasiswa.php';
             </div>
         </div>
 
-        <!-- Kolom Kanan: Ringkasan Pengajuan (Sticky seperti Mockup) -->
         <div class="col-lg-4">
             <div class="card-clean p-4 position-sticky" style="top: 24px;">
                 <h6 class="fw-bold mb-1">Ringkasan pengajuan</h6>
@@ -195,7 +374,7 @@ require_once '../includes/sidebar_mahasiswa.php';
 
                 <div class="mb-3">
                     <label class="form-label small fw-semibold">Tanggal dibutuhkan</label>
-                    <input type="date" name="tanggal_dibutuhkan" class="form-control" value="<?= date('Y-m-d', strtotime('+5 days')) ?>" required>
+                    <input type="date" name="tanggal_dibutuhkan" class="form-control" value="<?= htmlspecialchars(date('Y-m-d', strtotime('+5 days')), ENT_QUOTES, 'UTF-8') ?>" required>
                 </div>
 
                 <div class="mb-3">
@@ -227,17 +406,25 @@ require_once '../includes/sidebar_mahasiswa.php';
 </form>
 
 <script>
-const syaratMap = <?= json_encode($syarat_map) ?>;
+const syaratMap = <?= json_encode($syarat_map, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>;
+
+function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#039;');
+}
 
 function updateFormSurat() {
     const sel = document.getElementById('selectJenisSurat');
     const opt = sel.options[sel.selectedIndex];
     const idJenis = sel.value;
 
-    document.getElementById('sumNamaSurat').innerText = idJenis ? opt.dataset.nama : '-';
-    document.getElementById('sumEstimasi').innerText  = idJenis ? opt.dataset.estimasi + ' hari kerja' : '-';
+    document.getElementById('sumNamaSurat').innerText = idJenis ? (opt.dataset.nama || '-') : '-';
+    document.getElementById('sumEstimasi').innerText  = idJenis ? ((opt.dataset.estimasi || '0') + ' hari kerja') : '-';
 
-    // Update stepper warna
     if (idJenis) {
         document.querySelector('#st-ind-1 .step-circle').className = 'step-circle step-done';
         document.querySelector('#st-ind-2 .step-circle').className = 'step-circle step-done';
@@ -252,17 +439,18 @@ function updateFormSurat() {
 
     let html = '';
     syaratMap[idJenis].forEach(item => {
-        const wajibBadge = item.wajib == 1 
-            ? '<span class="text-danger small fw-semibold ms-1">Wajib</span>' 
+        const wajibBadge = Number(item.wajib) === 1
+            ? '<span class="text-danger small fw-semibold ms-1">Wajib</span>'
             : '<span class="text-muted small ms-1">Opsional</span>';
-        const reqAttr = item.wajib == 1 ? 'required' : '';
+        const reqAttr = Number(item.wajib) === 1 ? 'required' : '';
+        const idSyarat = Number(item.id_syarat);
         html += `
             <div class="border rounded-3 p-3 mb-3">
                 <div class="d-flex justify-content-between align-items-center mb-2">
-                    <div><strong>${item.nama_syarat}</strong> ${wajibBadge}</div>
-                    <span class="badge bg-light text-secondary border">Format: ${item.format_file.toUpperCase()} &bull; Maks ${item.max_size_mb} MB</span>
+                    <div><strong>${escapeHtml(item.nama_syarat)}</strong> ${wajibBadge}</div>
+                    <span class="badge bg-light text-secondary border">Format: ${escapeHtml(String(item.format_file || '').toUpperCase())} &bull; Maks ${escapeHtml(item.max_size_mb)} MB</span>
                 </div>
-                <input type="file" name="dokumen[${item.id_syarat}]" class="form-control form-control-sm" ${reqAttr}>
+                <input type="file" name="dokumen[${idSyarat}]" class="form-control form-control-sm" ${reqAttr}>
             </div>
         `;
     });
@@ -275,4 +463,6 @@ function toggleAlasanUrgensi() {
 }
 </script>
 
-</div></body></html>
+</main></div>
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+</body></html>
