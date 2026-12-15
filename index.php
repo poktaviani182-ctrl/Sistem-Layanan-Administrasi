@@ -536,6 +536,3 @@ if (table_exists_index($conn, 'faq_layanan')) {
 <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
 </body>
 </html>
-```[cite: 3, 4]
-
-Silakan simpan, muat ulang halaman di browser, lalu lanjutkan proses *commit* dan *push* ke GitHub bila sudah aman[cite: 4].
