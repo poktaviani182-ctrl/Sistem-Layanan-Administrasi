@@ -4,12 +4,50 @@ require_once __DIR__ . '/../includes/auth_kaprodi.php';
 $id_user_kaprodi  = (int) ($id_user ?? 0);
 $id_prodi_kaprodi = (int) ($id_prodi_kaprodi ?? 0);
 
-function redirect_persetujuan(string $msg): void
+function redirect_persetujuan(string $msg, int $idPengajuan = 0): void
 {
-    $allowed = ['approved', 'revised', 'rejected', 'invalid', 'error'];
+    $allowed = ['approved', 'revised', 'rejected', 'invalid', 'error', 'file_error'];
     $safe_msg = in_array($msg, $allowed, true) ? $msg : 'error';
-    header('Location: persetujuan.php?msg=' . rawurlencode($safe_msg));
+    $url = 'persetujuan.php?msg=' . rawurlencode($safe_msg);
+    if ($idPengajuan > 0) {
+        $url .= '&id=' . $idPengajuan;
+    }
+    header('Location: ' . $url);
     exit;
+}
+
+function kaprodi_validate_signed_file(string $tmpPath, string $ext, int $fileSize, int $maxBytes = 10485760): bool
+{
+    if ($fileSize <= 0 || $fileSize > $maxBytes) {
+        return false;
+    }
+
+    $allowedExt = ['pdf', 'doc', 'docx'];
+    if (!in_array($ext, $allowedExt, true)) {
+        return false;
+    }
+
+    if (!is_file($tmpPath) || !function_exists('finfo_open')) {
+        return true;
+    }
+    $finfo = finfo_open(FILEINFO_MIME_TYPE);
+    if (!$finfo) {
+        return true;
+    }
+    $mime = strtolower((string) finfo_file($finfo, $tmpPath));
+    finfo_close($finfo);
+
+    $mimeMap = [
+        'pdf'  => ['application/pdf'],
+        'doc'  => ['application/msword', 'application/x-ole-storage', 'application/octet-stream'],
+        'docx' => [
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'application/zip',
+            'application/octet-stream',
+        ],
+    ];
+
+    return isset($mimeMap[$ext]) && in_array($mime, $mimeMap[$ext], true);
 }
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan'])) {
@@ -38,7 +76,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan'])) {
         LIMIT 1
     ");
     if (!$stmt_info) {
-        redirect_persetujuan('error');
+        redirect_persetujuan('error', $id_p);
     }
     $stmt_info->bind_param("ii", $id_p, $id_prodi_kaprodi);
     $stmt_info->execute();
@@ -47,7 +85,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan'])) {
     $stmt_info->close();
 
     if (!$info || (int) $info['id_status_terkini'] !== 5) {
-        redirect_persetujuan('invalid');
+        redirect_persetujuan('invalid', $id_p);
     }
 
     $kode_prodi = (string) ($kaprodi['kode_prodi'] ?? '');
@@ -56,21 +94,77 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan'])) {
     $nama_surat = (string) $info['nama_surat'];
     $kode_ant   = (string) $info['kode_antrian'];
 
-    if (isset($_POST['btn_setujui'])) {
+    if (isset($_POST['btn_kirim_ttd'])) {
+        if (
+            empty($_FILES['file_ttd']['name']) ||
+            (int) ($_FILES['file_ttd']['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK
+        ) {
+            redirect_persetujuan('file_error', $id_p);
+        }
+
+        $tmpName  = (string) ($_FILES['file_ttd']['tmp_name'] ?? '');
+        $fileSize = (int) ($_FILES['file_ttd']['size'] ?? 0);
+        $ext      = strtolower(pathinfo((string) $_FILES['file_ttd']['name'], PATHINFO_EXTENSION));
+
+        if (!kaprodi_validate_signed_file($tmpName, $ext, $fileSize)) {
+            redirect_persetujuan('file_error', $id_p);
+        }
+
+        $nextVersi = 1;
+        $stmtVer = $conn->prepare("
+            SELECT COALESCE(MAX(versi), 0) + 1 AS next_versi
+            FROM dokumen_hasil_surat
+            WHERE id_pengajuan = ? AND jenis_file = 'Final_TTD'
+        ");
+        if ($stmtVer) {
+            $stmtVer->bind_param("i", $id_p);
+            $stmtVer->execute();
+            $resVer = $stmtVer->get_result();
+            if ($resVer instanceof mysqli_result && ($rowVer = $resVer->fetch_assoc())) {
+                $nextVersi = max(1, (int) ($rowVer['next_versi'] ?? 1));
+            }
+            $stmtVer->close();
+        }
+
+        $uploadDirRel = 'uploads/hasil';
+        $uploadDirAbs = __DIR__ . '/../' . $uploadDirRel;
+        if (!is_dir($uploadDirAbs) && !mkdir($uploadDirAbs, 0775, true) && !is_dir($uploadDirAbs)) {
+            redirect_persetujuan('error', $id_p);
+        }
+
+        $safeName  = 'surat_' . $id_p . '_ttd_kaprodi_v' . $nextVersi . '_' . time() . '.' . $ext;
+        $targetAbs = $uploadDirAbs . '/' . $safeName;
+        $targetRel = $uploadDirRel . '/' . $safeName;
+
+        if (!move_uploaded_file($tmpName, $targetAbs)) {
+            redirect_persetujuan('error', $id_p);
+        }
+
         $status_baru = ((int) $info['selesai_di_prodi'] === 1) ? 7 : 6;
         $ket_status  = ($status_baru === 7)
-            ? "Disetujui dan ditandatangani oleh Kaprodi {$kode_prodi} ({$nama_dosen})"
-            : "Disetujui oleh Kaprodi {$kode_prodi} ({$nama_dosen}), diteruskan ke Disposisi Sinergi";
+            ? "Berkas bertanda tangan dikirim oleh Kaprodi {$kode_prodi} ({$nama_dosen}) (v{$nextVersi})"
+            : "Berkas bertanda tangan dikirim oleh Kaprodi {$kode_prodi} ({$nama_dosen}) (v{$nextVersi}), diteruskan ke Disposisi Sinergi";
 
         $judul_notif = ($status_baru === 7)
             ? "Surat Selesai Diterbitkan"
-            : "Draf Surat Disetujui Kaprodi";
+            : "Surat Bertanda Tangan Dikirim Kaprodi";
         $pesan_notif = ($status_baru === 7)
-            ? "Pengajuan {$nama_surat} ({$kode_ant}) telah disetujui dan selesai diproses oleh Ketua Program Studi."
-            : "Pengajuan {$nama_surat} ({$kode_ant}) telah disetujui Kaprodi dan diteruskan untuk proses Disposisi Sinergi.";
+            ? "Pengajuan {$nama_surat} ({$kode_ant}) telah ditandatangani dan selesai diproses oleh Ketua Program Studi."
+            : "Pengajuan {$nama_surat} ({$kode_ant}) telah ditandatangani Kaprodi dan diteruskan untuk proses Disposisi Sinergi.";
 
         $conn->begin_transaction();
         try {
+            $stmt_doc = $conn->prepare("
+                INSERT INTO dokumen_hasil_surat (id_pengajuan, id_user_aktor, jenis_file, versi, file_path, uploaded_at)
+                VALUES (?, ?, 'Final_TTD', ?, ?, NOW())
+            ");
+            if (!$stmt_doc) {
+                throw new RuntimeException('Gagal menyiapkan dokumen hasil surat.');
+            }
+            $stmt_doc->bind_param("iiis", $id_p, $id_user_kaprodi, $nextVersi, $targetRel);
+            $stmt_doc->execute();
+            $stmt_doc->close();
+
             $stmt_upd = $conn->prepare("
                 UPDATE pengajuan_surat
                 SET id_status_terkini = ?
@@ -130,7 +224,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan'])) {
             redirect_persetujuan('approved');
         } catch (Throwable $e) {
             $conn->rollback();
-            redirect_persetujuan('error');
+            if (is_file($targetAbs)) {
+                @unlink($targetAbs);
+            }
+            redirect_persetujuan('error', $id_p);
         }
     }
 
@@ -138,9 +235,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan'])) {
         $status_rev = 3;
         $pesan_rev  = ($catatan !== '')
             ? $catatan
-            : 'Draf surat dikembalikan oleh Kaprodi untuk perbaikan format/isi.';
+            : 'Berkas draf dikembalikan oleh Kaprodi untuk diperbaiki oleh admin/pengaju.';
         $ket_riw    = "Kaprodi meminta revisi: {$pesan_rev}";
-        $judul_rev  = "Permohonan Revisi Draf Surat";
+        $judul_rev  = "Permohonan Revisi Surat";
         $pesan_not  = "Pengajuan {$nama_surat} ({$kode_ant}) dikembalikan untuk revisi: {$pesan_rev}";
 
         $conn->begin_transaction();
@@ -200,7 +297,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan'])) {
             redirect_persetujuan('revised');
         } catch (Throwable $e) {
             $conn->rollback();
-            redirect_persetujuan('error');
+            redirect_persetujuan('error', $id_p);
         }
     }
 
@@ -269,11 +366,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['id_pengajuan'])) {
             redirect_persetujuan('rejected');
         } catch (Throwable $e) {
             $conn->rollback();
-            redirect_persetujuan('error');
+            redirect_persetujuan('error', $id_p);
         }
     }
 
-    redirect_persetujuan('invalid');
+    redirect_persetujuan('invalid', $id_p);
 }
 
 $antrian = [];
@@ -322,25 +419,33 @@ if (!$aktif && !empty($antrian)) {
     $selected_id = (int) $aktif['id_pengajuan'];
 }
 
-$detail_isian = [];
+$berkas_kiriman = [];
 if ($aktif) {
     $id_aktif = (int) $aktif['id_pengajuan'];
-    $stmt_det = $conn->prepare("
-        SELECT label_isian, nilai_isian
-        FROM detail_pengajuan
-        WHERE id_pengajuan = ?
-        ORDER BY id_detail_pengajuan ASC
+    $stmt_bk = $conn->prepare("
+        SELECT
+            dhs.id_dokumen,
+            dhs.jenis_file,
+            dhs.versi,
+            dhs.file_path,
+            dhs.uploaded_at,
+            u.username AS pengirim_username
+        FROM dokumen_hasil_surat dhs
+        LEFT JOIN users u ON dhs.id_user_aktor = u.id_user
+        WHERE dhs.id_pengajuan = ?
+          AND dhs.id_user_aktor <> ?
+        ORDER BY dhs.id_dokumen DESC
     ");
-    if ($stmt_det) {
-        $stmt_det->bind_param("i", $id_aktif);
-        $stmt_det->execute();
-        $res_det = $stmt_det->get_result();
-        if ($res_det instanceof mysqli_result) {
-            while ($dt = $res_det->fetch_assoc()) {
-                $detail_isian[] = $dt;
+    if ($stmt_bk) {
+        $stmt_bk->bind_param("ii", $id_aktif, $id_user_kaprodi);
+        $stmt_bk->execute();
+        $res_bk = $stmt_bk->get_result();
+        if ($res_bk instanceof mysqli_result) {
+            while ($bk = $res_bk->fetch_assoc()) {
+                $berkas_kiriman[] = $bk;
             }
         }
-        $stmt_det->close();
+        $stmt_bk->close();
     }
 }
 
@@ -349,20 +454,22 @@ $msg = isset($_GET['msg']) && is_string($_GET['msg']) ? $_GET['msg'] : '';
 ?>
 
 <div class="mb-4">
-    <h3 class="fw-bold mb-1">Persetujuan draf surat</h3>
-    <p class="text-muted small mb-0">Tinjau isi draf surat mahasiswa Program Studi <?= htmlspecialchars((string) ($kaprodi['nama_prodi'] ?? ''), ENT_QUOTES, 'UTF-8') ?> sebelum diteruskan atau ditandatangani.</p>
+    <h3 class="fw-bold mb-1">Persetujuan &amp; tanda tangan surat</h3>
+    <p class="text-muted small mb-0">Buka berkas yang dikirim admin untuk Program Studi <?= htmlspecialchars((string) ($kaprodi['nama_prodi'] ?? ''), ENT_QUOTES, 'UTF-8') ?>, lalu kirimkan kembali berkas yang sudah ditandatangani.</p>
 </div>
 
 <?php if ($msg === 'approved'): ?>
-    <div class="alert alert-success py-2 small">Draf surat berhasil disetujui dan diteruskan sesuai alur.</div>
+    <div class="alert alert-success py-2 small">Berkas bertanda tangan berhasil dikirim dan status pengajuan diperbarui.</div>
 <?php elseif ($msg === 'revised'): ?>
     <div class="alert alert-warning py-2 small">Catatan revisi telah dikirim dan status pengajuan diperbarui menjadi Perlu Revisi.</div>
 <?php elseif ($msg === 'rejected'): ?>
     <div class="alert alert-danger py-2 small">Pengajuan surat telah ditolak dan dicatat ke riwayat status.</div>
+<?php elseif ($msg === 'file_error'): ?>
+    <div class="alert alert-danger py-2 small">Pilih berkas bertanda tangan (PDF/DOC/DOCX, maks 10 MB) yang valid sebelum mengirim.</div>
 <?php elseif ($msg === 'invalid'): ?>
     <div class="alert alert-secondary py-2 small">Pengajuan sudah diproses atau tidak berada pada status Menunggu Tanda Tangan.</div>
 <?php elseif ($msg === 'error'): ?>
-    <div class="alert alert-danger py-2 small">Terjadi kesalahan saat menyimpan tindakan. Perubahan dibatalkan.</div>
+    <div class="alert alert-danger py-2 small">Terjadi kesalahan saat menyimpan berkas atau tindakan. Perubahan dibatalkan.</div>
 <?php endif; ?>
 
 <div class="row g-4">
@@ -372,7 +479,7 @@ $msg = isset($_GET['msg']) && is_string($_GET['msg']) ? $_GET['msg'] : '';
         <?php if (empty($antrian)): ?>
             <div class="card-clean p-4 text-center text-muted small">
                 <i class="bi bi-check2-circle fs-2 text-success d-block mb-2"></i>
-                Tidak ada draf surat yang menunggu persetujuan saat ini.
+                Tidak ada berkas surat yang menunggu tanda tangan Kaprodi saat ini.
             </div>
         <?php else: ?>
             <?php foreach ($antrian as $item):
@@ -401,78 +508,75 @@ $msg = isset($_GET['msg']) && is_string($_GET['msg']) ? $_GET['msg'] : '';
     <div class="col-lg-8">
         <?php if ($aktif):
             $id_p = (int) $aktif['id_pengajuan'];
-            $instansi_tujuan = trim((string) ($aktif['nama_instansi'] ?: ($aktif['nama_instansi_manual'] ?: '')));
-            $nama_prodi_kap = (string) ($kaprodi['nama_prodi'] ?? '');
-            $kode_prodi_kap = (string) ($kaprodi['kode_prodi'] ?? '');
-            $nama_dosen_kap = (string) ($kaprodi['nama_dosen'] ?? '');
-            $nip_dosen_kap  = (string) ($kaprodi['nip'] ?? '');
+            $instansi_tujuan = trim((string) ($aktif['nama_instansi'] ?: ($aktif['nama_instansi_manual'] ?: '-')));
         ?>
-        <div class="letter-paper mb-3">
-            <div class="letter-kop">
-                <div class="small text-uppercase fw-semibold text-muted">Kementerian Pendidikan Tinggi, Sains, dan Teknologi</div>
-                <div class="fs-6 fw-bold text-uppercase">Program Studi <?= htmlspecialchars($nama_prodi_kap, ENT_QUOTES, 'UTF-8') ?></div>
-                <div class="text-muted" style="font-size:11px;">Jl. Dr. Setiabudhi No. 229, Bandung 40154</div>
-            </div>
-
-            <div class="text-center mb-4">
-                <div class="fw-bold text-decoration-underline text-uppercase"><?= htmlspecialchars((string) $aktif['nama_surat'], ENT_QUOTES, 'UTF-8') ?></div>
-                <div class="text-muted small">Nomor: [Otomatis]/FT-UNIV/<?= htmlspecialchars($kode_prodi_kap, ENT_QUOTES, 'UTF-8') ?>/<?= htmlspecialchars((string) $aktif['kode_surat'], ENT_QUOTES, 'UTF-8') ?>/XII/<?= htmlspecialchars(date('Y'), ENT_QUOTES, 'UTF-8') ?></div>
-            </div>
-
-            <p>Ketua Program Studi <?= htmlspecialchars($nama_prodi_kap, ENT_QUOTES, 'UTF-8') ?> dengan ini menerangkan bahwa mahasiswa di bawah ini:</p>
-
-            <div class="bg-light rounded-3 p-3 my-3 border">
-                <table class="table table-borderless table-sm mb-0 small">
-                    <tr>
-                        <td class="text-muted" style="width:170px;">Nama</td>
-                        <td class="fw-semibold"><?= htmlspecialchars((string) $aktif['nama_lengkap'], ENT_QUOTES, 'UTF-8') ?></td>
-                    </tr>
-                    <tr>
-                        <td class="text-muted">NIM</td>
-                        <td class="fw-semibold"><?= htmlspecialchars((string) $aktif['nim'], ENT_QUOTES, 'UTF-8') ?></td>
-                    </tr>
-                    <?php if ($instansi_tujuan !== ''): ?>
-                    <tr>
-                        <td class="text-muted">Instansi Tujuan</td>
-                        <td class="fw-semibold"><?= htmlspecialchars($instansi_tujuan, ENT_QUOTES, 'UTF-8') ?></td>
-                    </tr>
-                    <?php endif; ?>
-                    <?php foreach ($detail_isian as $dt): ?>
-                    <tr>
-                        <td class="text-muted"><?= htmlspecialchars((string) $dt['label_isian'], ENT_QUOTES, 'UTF-8') ?></td>
-                        <td class="fw-semibold"><?= htmlspecialchars((string) $dt['nilai_isian'], ENT_QUOTES, 'UTF-8') ?></td>
-                    </tr>
-                    <?php endforeach; ?>
-                </table>
-            </div>
-
-            <p>Adalah benar mahasiswa aktif Program Studi <?= htmlspecialchars($nama_prodi_kap, ENT_QUOTES, 'UTF-8') ?> dan mengajukan permohonan layanan administrasi sesuai keterangan di atas untuk digunakan sebagaimana mestinya.</p>
-
-            <div class="row mt-4 pt-2">
-                <div class="col-6"></div>
-                <div class="col-6">
-                    <div>Bandung, <?= htmlspecialchars((string) tgl_indo(date('Y-m-d')), ENT_QUOTES, 'UTF-8') ?></div>
-                    <div class="fw-semibold mb-5">Ketua Program Studi,</div>
-                    <div class="fw-bold"><?= htmlspecialchars($nama_dosen_kap, ENT_QUOTES, 'UTF-8') ?></div>
-                    <div class="text-muted small">NIP. <?= htmlspecialchars($nip_dosen_kap, ENT_QUOTES, 'UTF-8') ?></div>
+        <div class="card-clean p-4 mb-4">
+            <div class="d-flex justify-content-between align-items-start gap-2 mb-3">
+                <div>
+                    <div class="text-muted small"><?= htmlspecialchars((string) $aktif['kode_antrian'], ENT_QUOTES, 'UTF-8') ?> &bull; <?= htmlspecialchars((string) $aktif['nama_surat'], ENT_QUOTES, 'UTF-8') ?></div>
+                    <h5 class="fw-bold mb-0">Berkas dari Admin</h5>
                 </div>
+                <span class="badge bg-light text-dark border"><?= count($berkas_kiriman) ?> berkas</span>
             </div>
+
+            <div class="row g-2 small bg-light rounded-3 p-3 border mb-3">
+                <div class="col-md-6"><span class="text-muted">Mahasiswa:</span> <strong><?= htmlspecialchars((string) $aktif['nama_lengkap'], ENT_QUOTES, 'UTF-8') ?></strong> (<?= htmlspecialchars((string) $aktif['nim'], ENT_QUOTES, 'UTF-8') ?>)</div>
+                <div class="col-md-6"><span class="text-muted">Instansi Tujuan:</span> <strong><?= htmlspecialchars($instansi_tujuan, ENT_QUOTES, 'UTF-8') ?></strong></div>
+            </div>
+
+            <?php if (empty($berkas_kiriman)): ?>
+                <div class="border rounded-3 p-3 text-muted small text-center">
+                    Belum ada berkas yang dikirim admin untuk pengajuan ini.
+                </div>
+            <?php else: ?>
+                <div class="list-group">
+                    <?php foreach ($berkas_kiriman as $bk):
+                        $relPath = ltrim((string) ($bk['file_path'] ?? ''), '/');
+                        $namaBerkas = basename($relPath);
+                    ?>
+                    <div class="list-group-item d-flex flex-wrap justify-content-between align-items-center gap-2 small">
+                        <div>
+                            <a href="../<?= htmlspecialchars($relPath, ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener noreferrer" class="fw-semibold text-decoration-none" style="color:#147D7B;">
+                                <i class="bi bi-link-45deg me-1"></i><?= htmlspecialchars($namaBerkas, ENT_QUOTES, 'UTF-8') ?>
+                            </a>
+                            <div class="text-muted" style="font-size:11px;">
+                                Jenis: <?= htmlspecialchars((string) ($bk['jenis_file'] ?? 'Draf'), ENT_QUOTES, 'UTF-8') ?> v<?= (int) ($bk['versi'] ?? 1) ?> &bull; <?= htmlspecialchars((string) waktu_indo((string) ($bk['uploaded_at'] ?? '')), ENT_QUOTES, 'UTF-8') ?>
+                            </div>
+                        </div>
+                        <a href="../<?= htmlspecialchars($relPath, ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener noreferrer" class="btn btn-sm btn-outline-secondary">
+                            Buka berkas
+                        </a>
+                    </div>
+                    <?php endforeach; ?>
+                </div>
+            <?php endif; ?>
         </div>
 
-        <form method="POST" action="persetujuan.php?id=<?= $id_p ?>" class="card-clean p-4">
+        <form method="POST" action="persetujuan.php?id=<?= $id_p ?>" enctype="multipart/form-data" class="card-clean p-4">
             <input type="hidden" name="id_pengajuan" value="<?= $id_p ?>">
-            <label for="catatan_revisi" class="form-label small fw-semibold">Catatan revisi / alasan penolakan</label>
-            <textarea id="catatan_revisi" name="catatan_revisi" class="form-control mb-3" rows="2" placeholder="Isi catatan apabila draf perlu diperbaiki atau ditolak..."></textarea>
 
-            <div class="d-flex justify-content-end gap-2">
-                <button type="submit" name="btn_tolak" class="btn btn-outline-danger px-4 fw-semibold">Tolak</button>
-                <button type="submit" name="btn_revisi" class="btn btn-outline-secondary px-4 fw-semibold">Minta revisi</button>
-                <button type="submit" name="btn_setujui" class="btn btn-teal px-4">Setujui dan teruskan</button>
+            <h6 class="fw-bold mb-2">Kirim balik berkas yang sudah ditandatangani</h6>
+            <p class="text-muted small mb-3">Unggah berkas surat yang telah Anda tanda tangani (PDF, DOC, atau DOCX, maks 10 MB).</p>
+
+            <div class="mb-3">
+                <label for="file_ttd" class="form-label small fw-semibold">Berkas bertanda tangan</label>
+                <input type="file" id="file_ttd" name="file_ttd" class="form-control form-control-sm" accept=".pdf,.doc,.docx">
+            </div>
+
+            <div class="mb-3">
+                <label for="catatan_revisi" class="form-label small fw-semibold">Catatan revisi / alasan penolakan (opsional untuk kirim TTD)</label>
+                <textarea id="catatan_revisi" name="catatan_revisi" class="form-control form-control-sm" rows="2" placeholder="Isi catatan apabila berkas perlu revisi atau ditolak..."></textarea>
+            </div>
+
+            <div class="d-flex flex-wrap justify-content-end gap-2">
+                <button type="submit" name="btn_tolak" class="btn btn-outline-danger px-3 fw-semibold">Tolak</button>
+                <button type="submit" name="btn_revisi" class="btn btn-outline-secondary px-3 fw-semibold">Minta revisi</button>
+                <button type="submit" name="btn_kirim_ttd" class="btn btn-teal px-4">Kirim berkas bertanda tangan</button>
             </div>
         </form>
         <?php else: ?>
         <div class="card-clean p-5 text-center text-muted">
-            Pilih pengajuan di sebelah kiri untuk meninjau draf surat.
+            Pilih pengajuan di sebelah kiri untuk melihat berkas dari admin.
         </div>
         <?php endif; ?>
     </div>

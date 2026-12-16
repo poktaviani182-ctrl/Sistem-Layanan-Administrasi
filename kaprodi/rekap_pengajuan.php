@@ -2,6 +2,11 @@
 require_once __DIR__ . '/../includes/auth_kaprodi.php';
 
 $id_prodi_kaprodi = (int) ($id_prodi_kaprodi ?? 0);
+if ($id_prodi_kaprodi <= 0) {
+    header('Location: ../login.php');
+    exit;
+}
+
 $filter_ta        = isset($_GET['id_tahun_akademik']) ? (int) $_GET['id_tahun_akademik'] : 0;
 $filter_status    = isset($_GET['id_status']) ? (int) $_GET['id_status'] : 0;
 $filter_jenis     = isset($_GET['id_jenis_surat']) ? (int) $_GET['id_jenis_surat'] : 0;
@@ -167,10 +172,11 @@ if ($has_survei_kaprodi && $id_prodi_kaprodi > 0) {
             ROUND(AVG(sk.rata_rata_skor), 2) AS rata_gabungan
         FROM survei_kepuasan_layanan sk
         JOIN pengajuan_surat ps ON sk.id_pengajuan = ps.id_pengajuan
-        WHERE sk.id_prodi = ?
+        JOIN mahasiswa m ON ps.nim = m.nim
+        WHERE sk.id_prodi = ? AND m.id_prodi = ?
     ";
-    $ks_types = "i";
-    $ks_params = [$id_prodi_kaprodi];
+    $ks_types = "ii";
+    $ks_params = [$id_prodi_kaprodi, $id_prodi_kaprodi];
     if ($filter_ta > 0) {
         $sql_ks .= " AND ps.id_tahun_akademik = ?";
         $ks_types .= "i";
@@ -213,7 +219,7 @@ if ($has_survei_kaprodi && $id_prodi_kaprodi > 0) {
         JOIN pengajuan_surat ps ON sk.id_pengajuan = ps.id_pengajuan
         JOIN mahasiswa m ON ps.nim = m.nim
         JOIN jenis_surat js ON ps.id_jenis_surat = js.id_jenis_surat
-        WHERE sk.id_prodi = ?
+        WHERE sk.id_prodi = ? AND m.id_prodi = ?
           AND sk.saran_komentar IS NOT NULL
           AND TRIM(sk.saran_komentar) <> ''
     ";
@@ -240,7 +246,7 @@ if ($has_survei_kaprodi && $id_prodi_kaprodi > 0) {
 }
 
 $rekap_jenis = [];
-$stmt_rekap_js = $conn->prepare("
+$sql_rekap_js = "
     SELECT
         js.id_jenis_surat,
         js.kode_surat,
@@ -248,22 +254,26 @@ $stmt_rekap_js = $conn->prepare("
         COUNT(ps.id_pengajuan) AS jumlah_pengajuan,
         COALESCE(SUM(CASE WHEN ps.id_status_terkini = 7 THEN 1 ELSE 0 END), 0) AS jumlah_selesai
     FROM jenis_surat js
-    LEFT JOIN pengajuan_surat ps
-        ON js.id_jenis_surat = ps.id_jenis_surat
-        " . ($filter_ta > 0 ? " AND ps.id_tahun_akademik = ? " : "") . "
-    LEFT JOIN mahasiswa m
-        ON ps.nim = m.nim AND m.id_prodi = ?
-    WHERE js.is_active = 1
+    JOIN pengajuan_surat ps ON js.id_jenis_surat = ps.id_jenis_surat
+    JOIN mahasiswa m ON ps.nim = m.nim
+    WHERE js.is_active = 1 AND m.id_prodi = ?
+";
+$rj_types = "i";
+$rj_params = [$id_prodi_kaprodi];
+if ($filter_ta > 0) {
+    $sql_rekap_js .= " AND ps.id_tahun_akademik = ? ";
+    $rj_types .= "i";
+    $rj_params[] = $filter_ta;
+}
+$sql_rekap_js .= "
     GROUP BY js.id_jenis_surat, js.kode_surat, js.nama_surat
     HAVING COUNT(ps.id_pengajuan) > 0
     ORDER BY jumlah_pengajuan DESC, js.nama_surat ASC
-");
+";
+
+$stmt_rekap_js = $conn->prepare($sql_rekap_js);
 if ($stmt_rekap_js) {
-    if ($filter_ta > 0) {
-        $stmt_rekap_js->bind_param("ii", $filter_ta, $id_prodi_kaprodi);
-    } else {
-        $stmt_rekap_js->bind_param("i", $id_prodi_kaprodi);
-    }
+    $stmt_rekap_js->bind_param($rj_types, ...$rj_params);
     $stmt_rekap_js->execute();
     $res_rekap_js = $stmt_rekap_js->get_result();
     if ($res_rekap_js instanceof mysqli_result) {
@@ -311,7 +321,7 @@ require_once __DIR__ . '/../includes/sidebar_kaprodi.php';
 
 <div class="mb-4">
     <h3 class="fw-bold mb-1">Rekap pengajuan surat</h3>
-    <p class="text-muted small mb-0">Ringkasan layanan administrasi surat mahasiswa Program Studi <?= htmlspecialchars((string) ($kaprodi['nama_prodi'] ?? ''), ENT_QUOTES, 'UTF-8') ?>.</p>
+    <p class="text-muted small mb-0">Ringkasan layanan administrasi surat mahasiswa Program Studi <?= htmlspecialchars((string) ($kaprodi['nama_prodi'] ?? ''), ENT_QUOTES, 'UTF-8') ?> (khusus prodi Kaprodi).</p>
 </div>
 
 <form method="GET" action="rekap_pengajuan.php" class="card-clean p-3 mb-4">

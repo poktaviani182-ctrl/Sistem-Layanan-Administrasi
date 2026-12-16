@@ -1,5 +1,5 @@
 <?php
-require_once '../includes/auth_mahasiswa.php';
+require_once __DIR__ . '/../includes/auth_mahasiswa.php';
 
 $idUserMhs  = (int) ($id_user ?? ($_SESSION['id_user'] ?? 0));
 $nimMhs     = (string) ($nim ?? ($_SESSION['username'] ?? ''));
@@ -137,7 +137,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['kirim_survei'])) {
             );
             if ($stmtInsSrv->execute()) {
                 $stmtInsSrv->close();
-                header("Location: riwayat_pengajuan.php?id=" . $id_p . "&survei_ok=1");
+                header("Location: riwayat_pengajuan.php?id=" . $id_p . "&survei_ok=1#detail-pengajuan");
                 exit;
             }
             error_log("Gagal simpan survei_kepuasan_layanan: " . $stmtInsSrv->error);
@@ -182,14 +182,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['upload_revisi'])) {
         if (!riwayat_validate_revisi_file($tmpName, $ext, $fileSize)) {
             $errorMsg = "Berkas revisi harus berformat PDF, JPG, PNG, atau DOCX dan berukuran maksimal 5 MB.";
         } else {
-            $uploadDir = "../uploads/syarat/";
-            if (!is_dir($uploadDir) && !mkdir($uploadDir, 0775, true) && !is_dir($uploadDir)) {
+            $uploadDirRel = 'uploads/syarat';
+            $uploadDirAbs = __DIR__ . '/../' . $uploadDirRel;
+            if (!is_dir($uploadDirAbs) && !mkdir($uploadDirAbs, 0775, true) && !is_dir($uploadDirAbs)) {
                 $errorMsg = "Gagal menyiapkan folder penyimpanan dokumen.";
             } else {
                 $new_name = $nimMhs . "_rev_" . $id_lam . "_" . time() . "." . $ext;
-                $destPath = $uploadDir . $new_name;
+                $destPath = $uploadDirAbs . '/' . $new_name;
                 if (move_uploaded_file($tmpName, $destPath)) {
-                    $db_path = "uploads/syarat/" . $new_name;
+                    $db_path = $uploadDirRel . '/' . $new_name;
 
                     $conn->begin_transaction();
                     try {
@@ -234,7 +235,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['upload_revisi'])) {
                         $stmtRiw->close();
 
                         $conn->commit();
-                        header("Location: riwayat_pengajuan.php?id=" . $id_p . "&revisi_ok=1");
+                        header("Location: riwayat_pengajuan.php?id=" . $id_p . "&revisi_ok=1#detail-pengajuan");
                         exit;
                     } catch (Throwable $e) {
                         $conn->rollback();
@@ -283,7 +284,7 @@ foreach ($daftar as $d) {
     }
 }
 
-require_once '../includes/sidebar_mahasiswa.php';
+require_once __DIR__ . '/../includes/sidebar_mahasiswa.php';
 ?>
 
 <div class="mb-4">
@@ -319,12 +320,14 @@ require_once '../includes/sidebar_mahasiswa.php';
                         <?php if (empty($daftar)): ?>
                             <tr><td colspan="5" class="text-center py-4 text-muted">Belum ada riwayat pengajuan.</td></tr>
                         <?php else: foreach ($daftar as $row):
+                            $idRow = (int) $row['id_pengajuan'];
                             $stId = (int) $row['id_status_terkini'];
                             $st_cls = 'st-proses';
                             if ($stId === 7) $st_cls = 'st-selesai';
                             elseif ($stId === 3 || $stId === 8) $st_cls = 'st-revisi';
                             elseif ($stId === 1) $st_cls = 'st-baru';
-                            $active_row = ((int) $row['id_pengajuan'] === $selected_id) ? 'table-active' : '';
+                            $isSelected = ($idRow === $selected_id);
+                            $active_row = $isSelected ? 'table-active' : '';
                         ?>
                         <tr class="<?= $active_row ?>">
                             <td class="fw-semibold"><?= htmlspecialchars((string) $row['kode_antrian'], ENT_QUOTES, 'UTF-8') ?></td>
@@ -332,7 +335,9 @@ require_once '../includes/sidebar_mahasiswa.php';
                             <td class="text-muted"><?= htmlspecialchars((string) tgl_indo((string) $row['tanggal_ajuan']), ENT_QUOTES, 'UTF-8') ?></td>
                             <td><span class="badge-status <?= $st_cls ?>"><?= htmlspecialchars((string) $row['nama_status'], ENT_QUOTES, 'UTF-8') ?></span></td>
                             <td>
-                                <a href="?id=<?= (int) $row['id_pengajuan'] ?>" class="text-decoration-none fw-semibold" style="color:#147D7B;">Lihat</a>
+                                <a href="?id=<?= $idRow ?>#detail-pengajuan" class="btn btn-sm <?= $isSelected ? 'btn-teal py-1 px-2' : 'btn-link text-decoration-none fw-semibold p-0' ?>" style="<?= $isSelected ? '' : 'color:#147D7B;' ?>">
+                                    <?= $isSelected ? 'Sedang dibuka' : 'Lihat' ?>
+                                </a>
                             </td>
                         </tr>
                         <?php endforeach; endif; ?>
@@ -342,7 +347,7 @@ require_once '../includes/sidebar_mahasiswa.php';
         </div>
     </div>
 
-    <div class="col-lg-5">
+    <div class="col-lg-5" id="detail-pengajuan">
         <?php if ($detail):
             $id_p = (int) $detail['id_pengajuan'];
             $stDetail = (int) $detail['id_status_terkini'];
@@ -458,7 +463,7 @@ require_once '../includes/sidebar_mahasiswa.php';
             </div>
 
             <?php if ($stDetail === 7 && $fin): ?>
-                <a href="../<?= htmlspecialchars((string) $fin['file_path'], ENT_QUOTES, 'UTF-8') ?>" target="_blank" class="btn btn-teal w-100">
+                <a href="../<?= htmlspecialchars(ltrim((string) $fin['file_path'], '/'), ENT_QUOTES, 'UTF-8') ?>" target="_blank" rel="noopener noreferrer" class="btn btn-teal w-100">
                     <i class="bi bi-download me-1"></i> Unduh surat
                 </a>
             <?php endif; ?>

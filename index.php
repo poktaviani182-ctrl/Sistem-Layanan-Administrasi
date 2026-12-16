@@ -66,7 +66,7 @@ function table_exists_index(mysqli $conn, string $tableName): bool
     return $exists;
 }
 
-// Tentukan tujuan dashboard sesuai role jika sudah login
+// Tentukan tujuan dashboard sesuai role jika sudah login (1=Mahasiswa, 2=Admin, 3=Kaprodi, 4 & 5=Dosen)
 $dashboardUrl = 'login.php';
 $isLoggedIn = isset($_SESSION['id_user']);
 if ($isLoggedIn && isset($_SESSION['id_role'])) {
@@ -77,6 +77,8 @@ if ($isLoggedIn && isset($_SESSION['id_role'])) {
         $dashboardUrl = 'admin/antrian_verifikasi.php';
     } elseif ($roleId === 3) {
         $dashboardUrl = 'kaprodi/persetujuan.php';
+    } elseif (in_array($roleId, [4, 5], true)) {
+        $dashboardUrl = 'dosen/pengajuan_mahasiswa.php';
     }
 }
 

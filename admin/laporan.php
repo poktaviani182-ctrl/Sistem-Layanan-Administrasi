@@ -1,8 +1,142 @@
 <?php
-require_once '../includes/auth_admin.php';
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 
-$idProdiStaf = isset($idProdiStaf) && (int) $idProdiStaf > 0 ? (int) $idProdiStaf : null;
+require_once '../config/koneksi.php';
+
+$idUserCurrent = (int) ($_SESSION['id_user'] ?? 0);
+$idRoleCurrent = (int) ($_SESSION['id_role'] ?? 0);
+$usernameCurr  = trim((string) ($_SESSION['username'] ?? ''));
+
+$isKaprodi    = ($idRoleCurrent === 3);
+$idProdiKunci = null;
+$idProdiStaf  = null;
+$labelScope   = 'Semua Program Studi';
+
+if ($isKaprodi) {
+    if (file_exists('../includes/auth_kaprodi.php')) {
+        require_once '../includes/auth_kaprodi.php';
+        $idUserCurrent = (int) ($id_user ?? $idUserCurrent);
+        $usernameCurr  = trim((string) ($nip ?? $usernameCurr));
+        if (isset($id_prodi_kaprodi) && (int) $id_prodi_kaprodi > 0) {
+            $idProdiKunci = (int) $id_prodi_kaprodi;
+        }
+    }
+
+    if ($idProdiKunci === null && $usernameCurr !== '') {
+        $stmtKp = $conn->prepare("
+            SELECT rj.id_prodi, p.kode_prodi, p.nama_prodi
+            FROM riwayat_jabatan_dosen rj
+            JOIN program_studi p ON rj.id_prodi = p.id_prodi
+            WHERE rj.nip_dosen = ? AND rj.id_jabatan = 1 AND rj.status_aktif = 1
+            ORDER BY rj.id_riwayat_jabatan DESC
+            LIMIT 1
+        ");
+        if ($stmtKp) {
+            $stmtKp->bind_param("s", $usernameCurr);
+            $stmtKp->execute();
+            $resKp = $stmtKp->get_result();
+            if ($resKp instanceof mysqli_result && ($rowKp = $resKp->fetch_assoc())) {
+                $idProdiKunci = (int) ($rowKp['id_prodi'] ?? 0);
+                if ($idProdiKunci > 0) {
+                    $labelScope = 'Prodi ' . trim(($rowKp['kode_prodi'] ?? '') . ' - ' . ($rowKp['nama_prodi'] ?? ''));
+                }
+            }
+            $stmtKp->close();
+        }
+    }
+
+    if ($idProdiKunci === null || $idProdiKunci <= 0) {
+        header("Location: ../login.php");
+        exit;
+    }
+
+    if (!function_exists('tgl_indo')) {
+        function tgl_indo(?string $tanggal): string
+        {
+            if (empty($tanggal)) {
+                return '-';
+            }
+            $ts = strtotime($tanggal);
+            if ($ts === false) {
+                return (string) $tanggal;
+            }
+            $bulan = [
+                1 => 'Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun',
+                'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des',
+            ];
+            return date('d', $ts) . ' ' . ($bulan[(int) date('n', $ts)] ?? date('M', $ts)) . ' ' . date('Y', $ts);
+        }
+    }
+
+    if (!function_exists('waktu_indo')) {
+        function waktu_indo(?string $tanggalWaktu): string
+        {
+            if (empty($tanggalWaktu)) {
+                return '-';
+            }
+            $ts = strtotime($tanggalWaktu);
+            if ($ts === false) {
+                return (string) $tanggalWaktu;
+            }
+            return tgl_indo($tanggalWaktu) . ' ' . date('H:i', $ts) . ' WIB';
+        }
+    }
+} else {
+    require_once '../includes/auth_admin.php';
+    $idProdiStaf = isset($idProdiStaf) && (int) $idProdiStaf > 0 ? (int) $idProdiStaf : null;
+}
+
 $errorMsg = '';
+
+$daftarProdi = [];
+$stmtListProdi = $conn->prepare("
+    SELECT p.id_prodi, p.kode_prodi, p.nama_prodi, j.kode_jenjang
+    FROM program_studi p
+    LEFT JOIN jenjang_studi j ON p.id_jenjang = j.id_jenjang
+    ORDER BY p.id_prodi ASC
+");
+if ($stmtListProdi) {
+    $stmtListProdi->execute();
+    $resListProdi = $stmtListProdi->get_result();
+    if ($resListProdi instanceof mysqli_result) {
+        while ($rp = $resListProdi->fetch_assoc()) {
+            $daftarProdi[] = $rp;
+        }
+    }
+    $stmtListProdi->close();
+}
+
+$selectedProdiFilter = 'all';
+$idProdiFilter       = null;
+
+if ($isKaprodi) {
+    $idProdiFilter       = $idProdiKunci;
+    $selectedProdiFilter = (string) $idProdiKunci;
+    foreach ($daftarProdi as $dp) {
+        if ((int) $dp['id_prodi'] === $idProdiKunci) {
+            $labelScope = 'Prodi ' . $dp['kode_prodi'] . ' - ' . $dp['nama_prodi'];
+            break;
+        }
+    }
+} else {
+    // Disatukan untuk Admin TU maupun Admin Prodi: default 'all' (semua prodi), bisa pilih prodi tertentu
+    $defaultVal   = 'all';
+    $rawProdiParam = $_GET['id_prodi'] ?? $defaultVal;
+
+    if ($rawProdiParam !== 'all' && $rawProdiParam !== '' && ctype_digit((string) $rawProdiParam)) {
+        $candidateProdi = (int) $rawProdiParam;
+        foreach ($daftarProdi as $dp) {
+            if ((int) $dp['id_prodi'] === $candidateProdi) {
+                $idProdiFilter       = $candidateProdi;
+                $selectedProdiFilter = (string) $candidateProdi;
+                $labelScope          = 'Prodi ' . $dp['kode_prodi'] . ' - ' . $dp['nama_prodi'];
+                break;
+            }
+        }
+    }
+}
 
 $bulanFilter = $_GET['bulan'] ?? date('Y-m');
 if (!preg_match('/^\d{4}-\d{2}$/', $bulanFilter)) {
@@ -12,7 +146,7 @@ if (!preg_match('/^\d{4}-\d{2}$/', $bulanFilter)) {
 $awalBulan  = $bulanFilter . '-01 00:00:00';
 $akhirBulan = date('Y-m-t 23:59:59', strtotime($bulanFilter . '-01'));
 
-function admin_table_exists(mysqli $conn, string $table): bool
+function laporan_table_exists(mysqli $conn, string $table): bool
 {
     $stmt = $conn->prepare("
         SELECT 1
@@ -44,17 +178,17 @@ $sqlKpi = "
         COALESCE(SUM(CASE WHEN ps.id_status_terkini IN (1, 2, 4, 5, 6) THEN 1 ELSE 0 END), 0) AS total_proses,
         COALESCE(SUM(CASE WHEN ps.id_status_terkini = 3 THEN 1 ELSE 0 END), 0) AS total_revisi
     FROM pengajuan_surat ps
+    JOIN mahasiswa m ON ps.nim = m.nim
+    WHERE ps.tanggal_ajuan BETWEEN ? AND ?
 ";
-if ($idProdiStaf !== null) {
-    $sqlKpi .= " JOIN mahasiswa m ON ps.nim = m.nim WHERE ps.tanggal_ajuan BETWEEN ? AND ? AND m.id_prodi = ?";
-} else {
-    $sqlKpi .= " WHERE ps.tanggal_ajuan BETWEEN ? AND ?";
+if ($idProdiFilter !== null) {
+    $sqlKpi .= " AND m.id_prodi = ?";
 }
 
 $stmtKpi = $conn->prepare($sqlKpi);
 if ($stmtKpi) {
-    if ($idProdiStaf !== null) {
-        $stmtKpi->bind_param("ssi", $awalBulan, $akhirBulan, $idProdiStaf);
+    if ($idProdiFilter !== null) {
+        $stmtKpi->bind_param("ssi", $awalBulan, $akhirBulan, $idProdiFilter);
     } else {
         $stmtKpi->bind_param("ss", $awalBulan, $akhirBulan);
     }
@@ -84,7 +218,7 @@ $surveiSummary = [
     'rata_gabungan'    => null,
 ];
 $daftarKomentarSurvei = [];
-$hasSurveiTable = admin_table_exists($conn, 'survei_kepuasan_layanan');
+$hasSurveiTable = laporan_table_exists($conn, 'survei_kepuasan_layanan');
 
 if ($hasSurveiTable) {
     $sqlSurvei = "
@@ -100,13 +234,13 @@ if ($hasSurveiTable) {
         FROM survei_kepuasan_layanan sk
         WHERE sk.created_at BETWEEN ? AND ?
     ";
-    if ($idProdiStaf !== null) {
+    if ($idProdiFilter !== null) {
         $sqlSurvei .= " AND sk.id_prodi = ?";
     }
     $stmtSurvei = $conn->prepare($sqlSurvei);
     if ($stmtSurvei) {
-        if ($idProdiStaf !== null) {
-            $stmtSurvei->bind_param("ssi", $awalBulan, $akhirBulan, $idProdiStaf);
+        if ($idProdiFilter !== null) {
+            $stmtSurvei->bind_param("ssi", $awalBulan, $akhirBulan, $idProdiFilter);
         } else {
             $stmtSurvei->bind_param("ss", $awalBulan, $akhirBulan);
         }
@@ -123,7 +257,7 @@ if ($hasSurveiTable) {
                 $surveiSummary['rata_gabungan']    = $rowSurvei['rata_gabungan'];
             }
         } else {
-            error_log("Gagal query survei laporan admin: " . $stmtSurvei->error);
+            error_log("Gagal query survei laporan: " . $stmtSurvei->error);
         }
         $stmtSurvei->close();
     }
@@ -147,15 +281,15 @@ if ($hasSurveiTable) {
           AND sk.saran_komentar IS NOT NULL
           AND TRIM(sk.saran_komentar) <> ''
     ";
-    if ($idProdiStaf !== null) {
+    if ($idProdiFilter !== null) {
         $sqlKomen .= " AND sk.id_prodi = ?";
     }
     $sqlKomen .= " ORDER BY sk.created_at DESC LIMIT 15";
 
     $stmtKomen = $conn->prepare($sqlKomen);
     if ($stmtKomen) {
-        if ($idProdiStaf !== null) {
-            $stmtKomen->bind_param("ssi", $awalBulan, $akhirBulan, $idProdiStaf);
+        if ($idProdiFilter !== null) {
+            $stmtKomen->bind_param("ssi", $awalBulan, $akhirBulan, $idProdiFilter);
         } else {
             $stmtKomen->bind_param("ss", $awalBulan, $akhirBulan);
         }
@@ -172,7 +306,7 @@ if ($hasSurveiTable) {
 }
 
 $rekapJenis = [];
-if ($idProdiStaf !== null) {
+if ($idProdiFilter !== null) {
     $sqlJenis = "
         SELECT
             js.kode_surat,
@@ -183,15 +317,18 @@ if ($idProdiStaf !== null) {
         LEFT JOIN pengajuan_surat ps
             ON js.id_jenis_surat = ps.id_jenis_surat
             AND ps.tanggal_ajuan BETWEEN ? AND ?
-        LEFT JOIN mahasiswa m
-            ON ps.nim = m.nim
-        WHERE (ps.id_pengajuan IS NULL OR m.id_prodi = ?)
+            AND EXISTS (
+                SELECT 1
+                FROM mahasiswa m
+                WHERE m.nim = ps.nim
+                  AND m.id_prodi = ?
+            )
         GROUP BY js.id_jenis_surat, js.kode_surat, js.nama_surat
         ORDER BY jumlah_pengajuan DESC, js.nama_surat ASC
     ";
     $stmtJenis = $conn->prepare($sqlJenis);
     if ($stmtJenis) {
-        $stmtJenis->bind_param("ssi", $awalBulan, $akhirBulan, $idProdiStaf);
+        $stmtJenis->bind_param("ssi", $awalBulan, $akhirBulan, $idProdiFilter);
     }
 } else {
     $sqlJenis = "
@@ -252,15 +389,15 @@ $sqlRincian = "
     LEFT JOIN pencatatan_sinergi sn ON ps.id_pengajuan = sn.id_pengajuan
     WHERE ps.tanggal_ajuan BETWEEN ? AND ?
 ";
-if ($idProdiStaf !== null) {
+if ($idProdiFilter !== null) {
     $sqlRincian .= " AND m.id_prodi = ?";
 }
 $sqlRincian .= " ORDER BY ps.tanggal_ajuan DESC, ps.id_pengajuan DESC";
 
 $stmtRincian = $conn->prepare($sqlRincian);
 if ($stmtRincian) {
-    if ($idProdiStaf !== null) {
-        $stmtRincian->bind_param("ssi", $awalBulan, $akhirBulan, $idProdiStaf);
+    if ($idProdiFilter !== null) {
+        $stmtRincian->bind_param("ssi", $awalBulan, $akhirBulan, $idProdiFilter);
     } else {
         $stmtRincian->bind_param("ss", $awalBulan, $akhirBulan);
     }
@@ -280,15 +417,34 @@ if ($stmtRincian) {
     $stmtRincian->close();
 }
 
-require_once '../includes/sidebar_admin.php';
+if ($isKaprodi && file_exists('../includes/sidebar_kaprodi.php')) {
+    require_once '../includes/sidebar_kaprodi.php';
+} else {
+    require_once '../includes/sidebar_admin.php';
+}
 ?>
 
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
     <div>
-        <h3 class="fw-bold mb-1">Laporan administrasi surat</h3>
-        <p class="text-muted small mb-0">Rekapitulasi pengajuan, status proses, nomor surat resmi, dan survei kepuasan layanan per periode bulan.</p>
+        <h3 class="fw-bold mb-1">Laporan Administrasi Surat</h3>
+        <p class="text-muted small mb-0">
+            Cakupan: <strong><?= htmlspecialchars($labelScope, ENT_QUOTES, 'UTF-8') ?></strong> &bull;
+            Rekapitulasi pengajuan, status proses, nomor surat resmi, dan survei kepuasan layanan per periode bulan.
+        </p>
     </div>
-    <form method="GET" class="d-flex align-items-center gap-2">
+    <form method="GET" class="d-flex flex-wrap align-items-center gap-2">
+        <?php if (!$isKaprodi): ?>
+            <label for="id_prodi" class="small fw-semibold text-muted mb-0">Prodi:</label>
+            <select id="id_prodi" name="id_prodi" class="form-select form-select-sm" style="width:auto;">
+                <option value="all" <?= $selectedProdiFilter === 'all' ? 'selected' : '' ?>>Semua Program Studi</option>
+                <?php foreach ($daftarProdi as $dp):
+                    $pid = (int) $dp['id_prodi'];
+                    $lblProdi = htmlspecialchars((string) $dp['kode_prodi'], ENT_QUOTES, 'UTF-8') . ' - ' . htmlspecialchars((string) $dp['nama_prodi'], ENT_QUOTES, 'UTF-8');
+                ?>
+                    <option value="<?= $pid ?>" <?= $selectedProdiFilter === (string) $pid ? 'selected' : '' ?>><?= $lblProdi ?></option>
+                <?php endforeach; ?>
+            </select>
+        <?php endif; ?>
         <label for="bulan" class="small fw-semibold text-muted mb-0">Periode:</label>
         <input type="month" id="bulan" name="bulan" class="form-control form-control-sm" value="<?= htmlspecialchars($bulanFilter, ENT_QUOTES, 'UTF-8') ?>">
         <button type="submit" class="btn btn-teal btn-sm">Tampilkan</button>
@@ -330,8 +486,8 @@ require_once '../includes/sidebar_admin.php';
 <div class="card-clean p-4 mb-4">
     <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
         <div>
-            <h6 class="fw-bold mb-0">Survei Kepuasan Layanan (<?= htmlspecialchars($bulanFilter, ENT_QUOTES, 'UTF-8') ?>)</h6>
-            <div class="text-muted small">Rata-rata 6 aspek penilaian mahasiswa (skala 1–5)</div>
+            <h6 class="fw-bold mb-0">Survei Kepuasan Layanan</h6>
+            <div class="text-muted small">Penilaian Mahasiswa terhadap Layanan Persuratan (<?= htmlspecialchars($labelScope, ENT_QUOTES, 'UTF-8') ?>, skala 1–5)</div>
         </div>
         <span class="badge bg-light text-dark border px-3 py-2"><?= (int) $surveiSummary['jumlah_responden'] ?> Responden</span>
     </div>
@@ -435,7 +591,7 @@ require_once '../includes/sidebar_admin.php';
 </div>
 
 <div class="card-clean p-4">
-    <h6 class="fw-bold mb-3">Rincian Pengajuan (<?= htmlspecialchars($bulanFilter, ENT_QUOTES, 'UTF-8') ?>)</h6>
+    <h6 class="fw-bold mb-3">Rincian Pengajuan</h6>
     <div class="table-responsive">
         <table class="table align-middle mb-0 small">
             <thead class="table-light text-muted">

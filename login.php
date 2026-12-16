@@ -29,19 +29,26 @@ function getClientIpAddress(): ?string
     return null;
 }
 
-// Jika sudah login, langsung arahkan sesuai role
-if (isset($_SESSION['id_user']) && isset($_SESSION['id_role'])) {
-    $sessionRole = (int) $_SESSION['id_role'];
-    if ($sessionRole === 1) {
+function redirectByRole(int $roleId): void
+{
+    if ($roleId === 1) {
         header("Location: mahasiswa/dashboard.php");
         exit;
-    } elseif ($sessionRole === 2) {
+    } elseif ($roleId === 2) {
         header("Location: admin/antrian_verifikasi.php");
         exit;
-    } elseif ($sessionRole === 3) {
+    } elseif ($roleId === 3) {
         header("Location: kaprodi/persetujuan.php");
         exit;
+    } elseif (in_array($roleId, [4, 5], true)) {
+        header("Location: dosen/pengajuan_mahasiswa.php");
+        exit;
     }
+}
+
+// Jika sudah login, langsung arahkan sesuai role (1=Mahasiswa, 2=Admin, 3=Kaprodi, 4 & 5=Dosen)
+if (isset($_SESSION['id_user']) && isset($_SESSION['id_role'])) {
+    redirectByRole((int) $_SESSION['id_role']);
 }
 
 $error = "";
@@ -96,15 +103,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login'])) {
                 $stmtLog->close();
             }
 
-            if ($idRole === 1) {
-                header("Location: mahasiswa/dashboard.php");
-                exit;
-            } elseif ($idRole === 2) {
-                header("Location: admin/antrian_verifikasi.php");
-                exit;
-            } elseif ($idRole === 3) {
-                header("Location: kaprodi/persetujuan.php");
-                exit;
+            if (in_array($idRole, [1, 2, 3, 4, 5], true)) {
+                redirectByRole($idRole);
             } else {
                 $error = "Role akun belum terdaftar.";
             }
@@ -281,7 +281,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login'])) {
 
         <div class="left-footer">
             <div class="title">Akses terintegrasi</div>
-            <div class="roles">Mahasiswa &bull; Admin Prodi &bull; Kaprodi</div>
+            <div class="roles">Mahasiswa &bull; Admin Prodi &bull; Kaprodi &bull; Dosen</div>
         </div>
     </div>
 
@@ -291,7 +291,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login'])) {
         <p class="text-muted small mb-4">Gunakan kredensial akademik Anda untuk melanjutkan.</p>
 
         <?php if ($error): ?>
-            <div class="alert alert-danger py-2 small mb-3"><?= htmlspecialchars($error) ?></div>
+            <div class="alert alert-danger py-2 small mb-3"><?= htmlspecialchars($error, ENT_QUOTES, 'UTF-8') ?></div>
         <?php endif; ?>
 
         <form method="POST">

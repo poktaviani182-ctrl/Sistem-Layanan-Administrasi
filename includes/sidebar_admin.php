@@ -168,8 +168,8 @@ $antrian_count = (int) ($antrian_count ?? 0);
 
         <div class="sidebar-footer">
             <div>
-                <div class="user-mini-name"><?= htmlspecialchars((string) ($staf['nama_staf'] ?? 'Admin Prodi')) ?></div>
-                <div class="user-mini-role"><?= htmlspecialchars((string) ($staf['jabatan'] ?? 'Admin Prodi')) ?></div>
+                <div class="user-mini-name"><?= htmlspecialchars((string) ($staf['nama_staf'] ?? 'Admin Prodi'), ENT_QUOTES, 'UTF-8') ?></div>
+                <div class="user-mini-role"><?= htmlspecialchars((string) ($jabatanStafTampil ?? ($staf['jabatan'] ?? 'Admin TU')), ENT_QUOTES, 'UTF-8') ?></div>
             </div>
             <form method="POST" action="../logout.php" class="m-0">
                 <button type="submit" class="btn-logout-icon" title="Keluar" aria-label="Keluar">
